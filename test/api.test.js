@@ -22,7 +22,7 @@ test.before(async () => {
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/api/status'); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw new Error('Server startet nicht');
 });
-test.after(() => { srv.kill(); fs.rmSync(DIR, { recursive: true, force: true }); });
+test.after(async () => { await new Promise(r => { srv.on('exit', r); srv.kill(); }); fs.rmSync(DIR, { recursive: true, force: true }); });
 
 let admin, user;
 const ev = o => ({ type: 'raeumung', date: '2027-01-11', start: '08:00', end: '12:00', people: ['Max'], person: 'Max', customer: 'Test', address: 'Testweg 1, 1010 Wien', phone: '1', floor: 'Erdgeschoss', lift: 'Ja', ...o });

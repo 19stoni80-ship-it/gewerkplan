@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Gewerkplan – Verwaltung</title>
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="op">
+<header class="topbar">
+  <div class="brand"><img src="icon-192.png" alt="" class="brand-logo"><h1>Verwaltung</h1></div>
+  <button id="btnOut" hidden>Abmelden</button>
+</header>
+<main>
+  <form id="formOp" class="op-card" hidden>
+    <h2 id="opTitle">Anmelden</h2>
+    <p class="hint" id="opHint"></p>
+    <label data-for="admin">Dein Name in Gewerkplan<input name="name" autocomplete="username"></label>
+    <label data-for="admin">Dein Passwort in Gewerkplan<input type="password" name="old" autocomplete="current-password"></label>
+    <label data-for="code">Code aus dem Serverprotokoll<input name="code" autocomplete="off"></label>
+    <label><span id="opPwLabel">Passwort</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <label data-for="admin code">Passwort wiederholen<input type="password" name="password2" autocomplete="new-password"></label>
+    <p id="opError" class="error" hidden></p>
+    <button type="submit" class="primary big">Weiter</button>
+  </form>
+
+  <section id="opMain" hidden>
+    <form id="formNew" class="op-card">
+      <h2>Neue Firma anlegen</h2>
+      <div class="op-row"><label>Name der Firma<input name="name" maxlength="60" required></label>
+        <label>Firmenkennung<input name="code" maxlength="30" autocapitalize="none" spellcheck="false" placeholder="wird aus dem Namen gebildet"></label>
+        <button type="submit" class="primary">Anlegen</button></div>
+      <p class="hint">Du bekommst danach einen Einladungslink. Wer ihn öffnet, legt den ersten Admin der Firma an.</p>
+    </form>
+    <div id="opInvite" class="op-card op-invite" hidden>
+      <h2 id="invHead"></h2>
+      <p class="hint" id="invText"></p>
+      <input type="text" id="invLink" readonly aria-label="Einladungslink">
+      <div class="op-btns"><button type="button" id="btnInvCopy" class="primary">Link kopieren</button><button type="button" id="btnInvClose">Fertig</button></div>
+    </div>
+    <p id="listError" class="error" hidden></p>
+    <h2 id="listHead">Firmen</h2>
+    <div id="firmList"></div>
+    <p class="hint">Hier siehst du nur Name, Kennung, Zahl der Benutzer und Speicherplatz. Termine, Kunden und Rechnungen der Firmen zeigt diese Seite nicht.</p>
+  </section>
+</main>
+<script src="betreiber.js"></script>
+</body>
+</html>

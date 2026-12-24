@@ -223,6 +223,11 @@
             <button type="button" id="btnChangePw">🔑 Passwort ändern</button>
             <button type="button" id="btnLogout">↪ Abmelden</button>
           </div>
+          <div id="firmAccess" class="partner-box" hidden>
+            <b>Firmenkennung: <span id="firmCode"></span></b>
+            <p class="hint">Damit melden sich deine Mitarbeiter auf einem neuen Gerät an. Mit dem Link ist die Firma schon ausgewählt, Name und Passwort braucht man trotzdem.</p>
+            <button type="button" id="btnFirmLink">Anmeldelink kopieren</button>
+          </div>
         </section>
 
         <section class="set-card" id="paneUsers" data-admin>
@@ -300,6 +305,7 @@
         <section class="set-card" id="panePartners" data-admin>
           <h4 class="set-title"><span class="set-ico">🤝</span> Partnerfirmen <span class="lock">🔒 nur Admins</span></h4>
           <p class="hint">Verbundene Firmen sehen von euch nur: Tag, ganzer oder halber Tag und die Art der Arbeit. Kunden, Adressen, Uhrzeiten, Mitarbeiter, Fotos und Preise bleiben bei euch.</p>
+          <div id="partnerRequests"></div>
           <div id="partnerList"></div>
           <button type="button" id="btnPartnerNew" class="primary">+ Partner hinzufügen</button>
         </section>
@@ -523,13 +529,19 @@
 <dialog id="dlgPartner">
   <form id="formPartner" method="dialog">
     <h3 id="partnerTitle">Partner hinzufügen</h3>
+    <p class="hint" id="partnerAsk" hidden></p>
     <div class="partner-name"><label>Name der Firma<input type="text" name="name" maxlength="60" required></label>
       <label>Farbe<input type="color" name="color"></label></div>
     <label id="partnerFirmWrap" hidden>Termine welcher Firma?<select name="firm"></select></label>
     <label>Was sieht der Partner von uns?<select name="level">
       <option value="type">Tag, ganzer oder halber Tag und Art der Arbeit</option>
       <option value="busy">Nur „belegt“ (ohne Art der Arbeit)</option>
-      <option value="off">Nichts (Link gesperrt)</option></select></label>
+      <option value="off">Nichts (gesperrt)</option></select></label>
+    <div id="partnerPeer" class="partner-box" hidden>
+      <b>Partner nutzt auch Gewerkplan</b>
+      <p class="hint">Trag seine Firmenkennung ein. Er bekommt eine Anfrage. Sobald er sie annimmt, seht ihr gegenseitig eure belegten Tage.</p>
+      <input type="text" name="peerCode" maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Firmenkennung" aria-label="Firmenkennung des Partners">
+    </div>
     <div id="partnerShare" class="partner-box" hidden>
       <b>1. Unser Link für den Partner</b>
       <p class="hint">Schick ihn nur dieser Firma. Er passt für Gewerkplan, Outlook und Google Kalender.</p>
@@ -537,7 +549,7 @@
       <div class="partner-btns"><button type="button" id="btnPartnerCopy">Link kopieren</button><button type="button" id="btnPartnerInvite">Einladung kopieren</button><button type="button" id="btnPartnerNewLink">Neuer Link</button></div>
       <p class="hint" id="partnerInfo"></p>
     </div>
-    <div class="partner-box">
+    <div class="partner-box" id="partnerFeed">
       <b id="partnerFeedHead">2. Link vom Partner</b>
       <p class="hint">Den Link bekommt ihr vom Partner: aus Gewerkplan oder als veröffentlichten Kalender (iCal/ICS) aus Outlook oder Google.</p>
       <input type="text" name="feedUrl" inputmode="url" maxlength="2000" placeholder="https://…" autocomplete="off" aria-label="Link vom Partner">
@@ -722,14 +734,17 @@
     <p class="login-name" id="loginBrand">Gewerkplan</p>
     <h2 id="loginTitle">Anmelden</h2>
     <p id="loginMsg" class="hint" hidden></p>
-    <label data-for="setup">Einrichtungscode<input name="code" autocomplete="off"></label>
+    <label data-for="firm">Firmenkennung<input name="firm" autocomplete="organization" autocapitalize="none" spellcheck="false" placeholder="z. B. muster-montagen"></label>
+    <p class="hint" data-for="firm">Die Kennung steht in deiner Einladung. Dein Chef findet sie unter ⚙︎ → Konto.</p>
+    <label data-for="setup" id="setupCodeWrap">Einrichtungscode<input name="code" autocomplete="off"></label>
     <label data-for="login setup">Name<input name="name" autocomplete="username"></label>
     <label data-for="change">Bisheriges Passwort (leer lassen beim ersten Mal)<input type="password" name="old" autocomplete="current-password"></label>
     <label data-for="login setup change">Passwort<input type="password" name="password" autocomplete="current-password"></label>
     <label data-for="setup change">Passwort wiederholen<input type="password" name="password2" autocomplete="new-password"></label>
     <p id="loginError" class="error" hidden></p>
     <button type="submit" class="primary big">Weiter</button>
-    <p class="hint" data-for="setup">Den Einrichtungscode findet ihr im Protokoll des Servers. Der erste Benutzer wird Admin.</p>
+    <p class="login-switch" data-for="login setup"><button type="button" id="btnOtherFirm" hidden>Andere Firma</button></p>
+    <p class="hint" data-for="setup" id="setupHint">Den Einrichtungscode findet ihr im Protokoll des Servers. Der erste Benutzer wird Admin.</p>
   </form>
 </div>
 

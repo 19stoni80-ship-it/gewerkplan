@@ -74,7 +74,7 @@ async function start(i) {
   call.base = base; call.admin = (await call('POST', '/api/setup', { code: 'TEST', name: 'Chef', password: 'passwort1' }, '')).cookie;
   return call;
 }
-test.after(() => { procs.forEach(p => p.kill()); dirs.forEach(d => fs.rmSync(d, { recursive: true, force: true })); });
+test.after(async () => { await Promise.all(procs.map(p => new Promise(r => { p.on('exit', r); p.kill(); }))); dirs.forEach(d => fs.rmSync(d, { recursive: true, force: true })); });
 test('zwei Firmen verbunden: beide Richtungen, nichts Geheimes, sperren und erneuern', async () => {
   const a = await start(0), b = await start(1);
   const day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
@@ -103,5 +103,5 @@ test('zwei Firmen verbunden: beide Richtungen, nichts Geheimes, sperren und erne
   await a('POST', '/api/users', { name: 'Max', password: 'passwort2' }); const max = (await a('POST', '/api/login', { name: 'Max', password: 'passwort2' }, '')).cookie;
   for (const [m, u] of [['GET', '/api/partners'], ['GET', '/api/partner-days'], ['DELETE', '/api/partners/' + pa.id]]) assert.equal((await a(m, u, undefined, max)).status, 403);
   assert.equal((await a('GET', '/api/partners', undefined, '')).status, 401);
-  assert.equal((await a('DELETE', '/api/partners/' + pa.id)).status, 200); assert.deepEqual((await a('GET', '/api/partner-days')).data, { partners: [], days: [] });
+  assert.equal((await a('DELETE', '/api/partners/' + pa.id)).status, 200); assert.deepEqual((await a('GET', '/api/partner-days')).data, { requests: 0, partners: [], days: [] });
 });
