@@ -1,0 +1,24 @@
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+:80 {
+	# Schutzeinstellungen für den Browser: keine fremden Skripte, nicht in fremde Seiten einbetten, nur HTTPS
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
+	}
+	handle /api/* {
+		reverse_proxy {$API_HOST}:3000
+	}
+	handle {
+		root * /usr/share/caddy
+		header Cache-Control "no-cache"
+		file_server
+	}
+}

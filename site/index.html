@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gewerkplan</title>
+<meta name="theme-color" content="#1f5fa8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="icon-192.png" alt="" class="brand-logo"><h1 id="brandName">Gewerkplan</h1></div>
+  <button id="btnSettings" class="icon-btn" aria-label="Einstellungen">⚙︎</button>
+</header>
+
+<nav class="toolbar">
+  <div class="seg" role="tablist">
+    <button data-view="day" class="active">Tag</button>
+    <button data-view="week">Woche</button>
+    <button data-view="month">Monat</button>
+  </div>
+  <div class="nav-date">
+    <button id="btnPrev" aria-label="Zurück">‹</button>
+    <button id="btnToday">Heute</button>
+    <button id="btnNext" aria-label="Weiter">›</button>
+  </div>
+  <div class="filters">
+    <select id="filterPerson" aria-label="Filter Person"><option value="">Alle Mitarbeiter</option></select>
+    <select id="filterType" aria-label="Filter Terminart"><option value="">Alle Terminarten</option></select>
+  </div>
+</nav>
+
+<div class="layout">
+  <aside id="sidebar">
+    <button id="btnAddSide" class="primary big">+ Neuer Termin</button>
+    <div id="mini"></div>
+    <h4>Terminarten</h4>
+    <div id="legend"></div>
+    <h4>Mitarbeiter</h4>
+    <div id="peopleLegend"></div>
+    <button type="button" id="btnAbsSide" class="abs-side">🌴 Urlaub und Krankenstand</button>
+    <button type="button" id="btnTimesSide" class="abs-side">⏱ Stundenliste</button>
+    <button type="button" id="btnCustSide" class="abs-side" hidden>📇 Kundenkartei</button>
+    <button type="button" id="btnStatsSide" class="abs-side" hidden>📊 Auswertung</button>
+    <datalist id="custList"></datalist>
+  </aside>
+  <main>
+    <h2 id="rangeTitle"></h2>
+    <div id="view"></div>
+  </main>
+</div>
+
+<button id="btnAdd" class="fab" aria-label="Neuer Termin">+</button>
+
+<!-- Termin-Formular -->
+<dialog id="dlgEvent">
+  <form id="formEvent" novalidate>
+    <h3 id="formTitle">Neuer Termin</h3>
+    <label>Terminart *
+      <select name="type" required></select>
+    </label>
+    <div class="status-field"><span class="staff-label">Status</span>
+      <div class="seg">
+        <label><input type="radio" name="status" value="" checked><span>✓ Fix</span></label>
+        <label><input type="radio" name="status" value="reserviert"><span>? Reserviert</span></label>
+      </div>
+    </div>
+    <div class="row">
+      <label>Datum *<input type="date" name="date" required></label>
+    </div>
+    <div class="row">
+      <label>Beginn *<input type="time" name="start" required></label>
+      <label>Ende *<input type="time" name="end" required></label>
+    </div>
+    <div class="staff-field"><span class="staff-label">Mitarbeiter * <small>(mehrere möglich)</small></span><div id="staffBox"></div></div>
+    <fieldset class="extra"></fieldset>
+    <fieldset id="photoBox" class="photos" hidden>
+      <legend>Fotos</legend>
+      <div class="thumbs"></div>
+      <div class="actions">
+        <label class="file-btn primary-btn">📷 Foto aufnehmen<input type="file" id="photoCamera" accept="image/*" capture="environment"></label>
+        <label class="file-btn">🖼️ Aus Galerie<input type="file" id="photoGallery" accept="image/*" multiple></label>
+      </div>
+    </fieldset>
+    <fieldset id="videoBox" class="photos videos" hidden>
+      <legend>Videos <small>(bis ca. 3 Min.)</small></legend>
+      <div class="thumbs"></div>
+      <div id="videoProgress" class="upload-progress" hidden><i></i><span></span></div>
+      <div class="actions">
+        <label class="file-btn primary-btn">🎥 Video aufnehmen<input type="file" id="videoCamera" accept="video/*" capture="environment"></label>
+        <label class="file-btn">🎞️ Video aus Galerie<input type="file" id="videoGallery" accept="video/*" multiple></label>
+      </div>
+    </fieldset>
+    <fieldset id="fileBox" class="photos files">
+      <legend>PDF-Dateien</legend>
+      <ul class="file-list"></ul>
+      <div class="actions">
+        <label class="file-btn">📄 PDF anhängen<input type="file" id="fileInput" accept="application/pdf,.pdf" multiple></label>
+      </div>
+    </fieldset>
+    <label>Notiz<textarea name="note" rows="3"></textarea></label>
+    <p id="formError" class="error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btnDelete" class="danger" hidden>Löschen</button>
+      <span class="spacer"></span>
+      <button type="button" id="btnCancel">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Termin-Details -->
+<dialog id="dlgDetail">
+  <div id="detailBody"></div>
+  <div class="actions">
+    <button type="button" id="btnDetailDelete" class="danger">🗑 Löschen</button>
+    <button type="button" id="btnDetailCopy">📋 Kopieren</button>
+    <span class="spacer"></span>
+    <button type="button" id="btnDetailClose">Schließen</button>
+    <button type="button" id="btnDetailEdit" class="primary">Bearbeiten</button>
+  </div>
+</dialog>
+
+<!-- Termin per WhatsApp an externe Personen -->
+<dialog id="dlgWa" class="wa-dialog">
+  <h3>Termin per WhatsApp senden</h3>
+  <p class="hint">Was soll mitgeschickt werden?</p>
+  <div id="waChecks" class="wa-checks"></div>
+  <label>Nachricht (kannst du noch ändern)<textarea id="waText" rows="11"></textarea></label>
+  <p class="hint">Danach wählst du in WhatsApp den Kontakt oder die Gruppe und tippst selbst auf Senden.</p>
+  <p class="hint" id="waInfo" aria-live="polite"></p>
+  <div class="actions">
+    <button type="button" id="btnWaCopy">📋 Text kopieren</button>
+    <span class="spacer"></span>
+    <button type="button" id="btnWaClose">Schließen</button>
+    <button type="button" id="btnWaOpen" class="primary wa-btn">📲 In WhatsApp öffnen</button>
+  </div>
+</dialog>
+
+<!-- Mehrtägigen Termin löschen -->
+<dialog id="dlgDelete">
+  <h3>Termin löschen</h3>
+  <p id="deleteText"></p>
+  <div class="actions">
+    <button type="button" id="btnDelOne" class="danger">Nur diesen Tag</button>
+    <button type="button" id="btnDelAll" class="danger">Alle Tage</button>
+    <span class="spacer"></span>
+    <button type="button" id="btnDelCancel">Abbrechen</button>
+  </div>
+</dialog>
+
+<!-- Termin kopieren (z. B. Arbeiten über mehrere Tage) -->
+<dialog id="dlgCopy">
+  <form id="formCopy" method="dialog">
+    <h3>Termin kopieren</h3>
+    <p class="hint" id="copyWhat"></p>
+    <div class="row">
+      <label>Erster neuer Tag *<input type="date" name="from" required></label>
+      <label>Bis einschließlich *<input type="date" name="to" required></label>
+    </div>
+    <label class="check"><input type="checkbox" name="skipSat" checked> Samstage auslassen</label>
+    <label class="check"><input type="checkbox" name="skipSun" checked> Sonntage auslassen</label>
+    <p class="copy-preview" id="copyPreview"></p>
+    <p class="hint">Uhrzeit, Mitarbeiter und alle Angaben werden übernommen. Jeder Tag lässt sich danach einzeln ändern. Fotos und PDFs bleiben beim ersten Tag und sind bei allen Tagen sichtbar.</p>
+    <p id="copyError" class="error" hidden></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" id="btnCopyCancel">Abbrechen</button>
+      <button type="submit" class="primary" id="btnCopyGo">Kopieren</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Foto groß -->
+<dialog id="dlgVideo" class="photo-dialog video-dialog">
+  <div class="photo-stage"><video id="videoBig" controls playsinline preload="metadata"></video></div>
+  <button type="button" id="videoClose" class="photo-close" aria-label="Schließen">×</button>
+</dialog>
+<dialog id="dlgPhoto" class="photo-dialog">
+  <div class="photo-stage"><img id="photoBig" alt="Foto"></div>
+  <button type="button" id="photoPrev" class="photo-nav prev" aria-label="Vorheriges Foto">‹</button>
+  <button type="button" id="photoNext" class="photo-nav next" aria-label="Nächstes Foto">›</button>
+  <button type="button" id="photoClose" class="photo-close" aria-label="Schließen">×</button>
+  <div id="photoCount" class="photo-count"></div>
+</dialog>
+
+<!-- Einstellungen -->
+<dialog id="dlgSettings" class="settings-dialog">
+  <form id="formSettings" method="dialog">
+    <h3 class="set-h">⚙︎ Einstellungen</h3>
+    <div class="set-layout">
+      <nav class="set-nav" id="setNav" aria-label="Bereiche der Einstellungen">
+        <button type="button" data-pane="paneAccount"><span>👤</span> Konto</button>
+        <button type="button" data-pane="paneUsers" data-admin><span>👥</span> Mitarbeiter</button>
+        <button type="button" data-pane="paneTypes" data-admin><span>🏷️</span> Terminarten</button>
+        <button type="button" data-pane="paneCustomers" data-admin><span>📇</span> Kundenkartei</button>
+        <button type="button" data-pane="paneStats" data-admin><span>📊</span> Auswertung</button>
+        <button type="button" data-pane="paneProtocols" data-admin><span>✍️</span> Protokolle</button>
+        <button type="button" data-pane="paneCompany" data-admin><span>🏢</span> Firmendaten</button>
+        <button type="button" data-pane="paneRates" data-admin><span>💶</span> Kalkulation</button>
+        <button type="button" data-pane="invoiceCfgBox" data-admin><span>🧾</span> Rechnungen</button>
+        <button type="button" data-pane="retentionBox" data-admin><span>🖼️</span> Fotos und Videos</button>
+        <button type="button" data-pane="paneAbsence"><span>🌴</span> Urlaub und Krankenstand</button>
+        <button type="button" data-pane="paneTimes"><span>⏱</span> Arbeitszeiten</button>
+        <button type="button" data-pane="paneRemind"><span>🔔</span> Erinnerungen</button>
+        <button type="button" data-pane="backupCard"><span>💾</span> Sicherung</button>
+      </nav>
+      <div class="set-panes">
+        <section class="set-card" id="paneAccount">
+          <h4 class="set-title"><span class="set-ico">👤</span> Konto</h4>
+          <div class="set-profile">
+            <span class="set-avatar" id="meAvatar"></span>
+            <div class="set-me"><p id="meInfo"></p></div>
+          </div>
+          <div class="set-row">
+            <button type="button" id="btnChangePw">🔑 Passwort ändern</button>
+            <button type="button" id="btnLogout">↪ Abmelden</button>
+          </div>
+        </section>
+
+        <section class="set-card" id="paneUsers" data-admin>
+          <h4 class="set-title"><span class="set-ico">👥</span> Mitarbeiter <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Konten anlegen, Admin oder Mitarbeiter festlegen, Passwörter zurücksetzen und Mitarbeiter deaktivieren.</p>
+          <button type="button" id="btnUsers" class="primary">Mitarbeiter verwalten</button>
+        </section>
+
+        <section class="set-card" id="paneTypes" data-admin>
+          <h4 class="set-title"><span class="set-ico">🏷️</span> Terminarten <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Eigene Terminarten anlegen, Name, Farbe und Reihenfolge ändern oder Arten löschen. Bestehende Termine bleiben beim Löschen erhalten. Änderungen gelten für alle in der Firma.</p>
+          <button type="button" id="btnTypes" class="primary">Terminarten verwalten</button>
+        </section>
+
+        <section class="set-card" id="paneCustomers" data-admin>
+          <h4 class="set-title"><span class="set-ico">📇</span> Kundenkartei <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Alle Kunden mit Telefon, Adressen, Terminen und Rechnungen. Die Kartei füllt sich aus den Terminen von selbst. Beim Eintippen eines Kunden schlägt die App bekannte Kunden vor.</p>
+          <button type="button" id="btnCustomers" class="primary">Kundenkartei öffnen</button>
+        </section>
+
+        <section class="set-card" id="paneStats" data-admin>
+          <h4 class="set-title"><span class="set-ico">📊</span> Auswertung <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Umsatz pro Monat, Aufträge pro Terminart und offene Beträge auf einen Blick.</p>
+          <button type="button" id="btnStats" class="primary">Auswertung öffnen</button>
+        </section>
+
+        <section class="set-card" id="paneProtocols" data-admin>
+          <h4 class="set-title"><span class="set-ico">✍️</span> Übergabeprotokolle <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Alle unterschriebenen Protokolle, auch die von gelöschten Terminen. Tippe auf „PDF“, um eines herunterzuladen.</p>
+          <div id="protoList" class="proto-list"></div>
+        </section>
+
+        <section class="set-card" id="paneCompany" data-admin>
+          <h4 class="set-title"><span class="set-ico">🏢</span> Firmendaten <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Name, Adresse, UID-Nummer und Bankverbindung. So stehen sie im Briefkopf und in der Fußzeile von Angeboten und Rechnungen, und die IBAN kommt in den Zahlungs-QR-Code.</p>
+          <div class="set-company" id="companyPreview"></div>
+          <button type="button" id="btnCompany" class="primary">Firmendaten bearbeiten</button>
+        </section>
+
+        <section class="set-card" id="paneRates" data-admin>
+          <h4 class="set-title"><span class="set-ico">💶</span> Kalkulation <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Standardsätze für Stundenlohn, LKW, Kilometer, Material und Entsorgung. Die App schlägt sie bei jeder neuen Kalkulation vor.</p>
+          <button type="button" id="btnRates" class="primary">Standardsätze bearbeiten</button>
+        </section>
+
+        <section class="set-card" id="invoiceCfgBox" hidden>
+          <h4 class="set-title"><span class="set-ico">🧾</span> Rechnungen <span class="lock">🔒 nur Admins</span></h4>
+          <label>Nächste Rechnungsnummer<span class="inline-row"><input type="text" id="invoiceNext" maxlength="32" placeholder="2026-0001">
+            <button type="button" id="btnInvoiceNext">Speichern</button></span></label>
+          <p class="hint" id="invoiceNextInfo">Die App zählt danach lückenlos weiter. Trag hier die Nummer ein, die eure nächste Rechnung bekommen soll.</p>
+          <button type="button" id="btnInvoiceList" class="primary">🧾 Alle Rechnungen ansehen</button>
+        </section>
+
+        <section class="set-card" id="retentionBox" hidden>
+          <h4 class="set-title"><span class="set-ico">🖼️</span> Fotos und Videos automatisch löschen <span class="lock">🔒 nur Admins</span></h4>
+          <p><span class="status-badge" id="retentionBadge"></span></p>
+          <p id="retentionInfo"></p>
+          <p class="hint">Videos 3 Monate, Fotos 12 Monate nach dem Hochladen, frühestens nach dem Einsatztag. Solange ein Folgetermin reserviert ist, bleibt alles. Besichtigungen ohne Auftrag: 30 Tage nach der Besichtigung, oder sofort mit dem Knopf „Kein Auftrag“.</p>
+          <button type="button" id="btnRetention"></button>
+        </section>
+
+        <section class="set-card" id="paneAbsence">
+          <h4 class="set-title"><span class="set-ico">🌴</span> Urlaub und Krankenstand</h4>
+          <p class="hint" id="absPaneHint"></p>
+          <button type="button" id="btnAbsences" class="primary">Abwesenheiten ansehen und eintragen</button>
+        </section>
+
+        <section class="set-card" id="paneTimes">
+          <h4 class="set-title"><span class="set-ico">⏱</span> Arbeitszeiten</h4>
+          <p class="hint" id="timesPaneHint">Arbeitszeiten trägst du im Termin ein. Hier siehst du die Stundenliste pro Monat und kannst sie herunterladen.</p>
+          <button type="button" id="btnTimes" class="primary">Stundenliste öffnen</button>
+        </section>
+
+        <section class="set-card" id="paneRemind">
+          <h4 class="set-title"><span class="set-ico">🔔</span> Erinnerungen</h4>
+          <label class="check"><input type="checkbox" name="remindDay"> Am Vortag um
+            <input type="time" name="remindDayTime" class="inline"></label>
+          <label class="check"><input type="checkbox" name="remindBefore">
+            <input type="number" name="remindMinutes" min="5" max="600" step="5" class="inline num"> Minuten vorher</label>
+          <label class="check"><input type="checkbox" name="onlyMine"> Nur für Termine, bei denen ich eingeteilt bin</label>
+          <p class="hint" id="pushInfo">Erinnerungen und Nachrichten, wenn du eingeteilt wirst oder sich ein Termin ändert, kommen auch bei geschlossener App, sobald du sie auf diesem Gerät erlaubst.</p>
+          <p class="hint ios-hint" id="pushIos" hidden>📱 iPhone/iPad: Benachrichtigungen gehen nur, wenn die App auf dem Home-Bildschirm liegt. In Safari auf „Teilen“ ⬆️ tippen, „Zum Home-Bildschirm“ wählen und die App dann von dort öffnen.</p>
+          <div class="set-row">
+            <button type="button" id="btnNotify">Benachrichtigungen erlauben</button>
+            <button type="button" id="btnPushTest" hidden>Testnachricht an dieses Gerät</button>
+            <button type="button" id="btnPushOff" hidden>Auf diesem Gerät ausschalten</button>
+            <button type="submit" class="primary" value="save">Erinnerungen speichern</button>
+          </div>
+        </section>
+
+        <section class="set-card" id="backupCard">
+          <h4 class="set-title"><span class="set-ico">💾</span> Sicherung</h4>
+          <div id="exportBox">
+            <p class="hint">Alle Termine als Datei auf diesen Computer laden, zum Beispiel zum Aufheben.</p>
+            <button type="button" id="btnExport">⬇️ Termine als Datei herunterladen</button>
+          </div>
+          <div id="uploadBox" hidden>
+            <p class="hint" id="uploadInfo"></p>
+            <button type="button" id="btnUpload" class="primary">Alte Termine jetzt hochladen</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="actions set-foot">
+      <span class="spacer"></span>
+      <button type="button" id="btnSettingsCancel">Schließen</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Kalkulation eines Termins (nur Admins) -->
+<dialog id="dlgCalc">
+  <form id="formCalc" method="dialog">
+    <h3>Kalkulation anpassen</h3>
+    <p class="hint" id="calcFor"></p>
+    <fieldset><legend>Preis für den Kunden</legend><div class="calc-grid" id="calcSell"></div></fieldset>
+    <fieldset><legend>Unsere Kosten</legend><div class="calc-grid" id="calcCost"></div>
+      <div class="d-label">Subunternehmen <small>(Firma und Betrag je Termin)</small></div>
+      <div id="calcSubs"></div>
+      <button type="button" id="btnAddSub">+ Subunternehmen</button>
+    </fieldset>
+    <div class="calc-live" id="calcLive"></div>
+    <p id="calcError" class="error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btnCalcReset" class="danger">Zurücksetzen</button>
+      <span class="spacer"></span>
+      <button type="button" id="btnCalcCancel">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Kalkulation Schritt für Schritt (Besichtigung, nur Admins) -->
+<dialog id="dlgWizard" class="wizard">
+  <div class="wz-top"><button type="button" id="wzClose" class="wz-x" aria-label="Schließen">×</button>
+    <div class="wz-progress"><i id="wzBar"></i></div><div id="wzStep" class="wz-stepno"></div></div>
+  <div id="wzBody" class="wz-body"></div>
+  <div class="wz-foot">
+    <div id="wzRunning" class="wz-running"></div>
+    <div class="wz-nav"><button type="button" id="wzBack">‹ Zurück</button><button type="button" id="wzNext" class="primary">Weiter ›</button></div>
+  </div>
+</dialog>
+
+<!-- Gesamtpreis groß zum Herzeigen beim Kunden -->
+<dialog id="dlgCustomerPrice" class="customer-price">
+  <div class="cp-box"><div class="cp-label" id="cpLabel">Gesamtpreis</div><div id="cpPrice" class="cp-price"></div>
+    <div class="cp-sub">inkl. 20 % MwSt</div><div id="cpName" class="cp-name"></div></div>
+  <div class="cp-hint">Antippen zum Schließen</div>
+</dialog>
+
+<!-- Angebot als PDF (nur Admins) -->
+<dialog id="dlgOffer">
+  <form id="formOffer" method="dialog">
+    <h3 id="offerTitle">Angebot erstellen</h3>
+    <p class="hint" id="offerFor"></p>
+    <p class="hint warn" id="offerNoCompany" hidden>Tipp: UID-Nummer und Bankverbindung fehlen noch. Trag sie unter ⚙︎ → „Firmendaten für Angebote“ ein, dann stehen sie in der Fußzeile.</p>
+    <label>Betreff<input type="text" name="subject" maxlength="200"></label>
+    <label>Kunde<input type="text" name="customer" maxlength="200"></label>
+    <label>Anschrift des Kunden<textarea name="addressLines" rows="2" maxlength="400" placeholder="Straße und Nr.&#10;PLZ Ort"></textarea></label>
+    <div class="addr-choices" id="offerAddrChoices" hidden></div>
+    <fieldset class="job-box"><legend>Geplanter Termin</legend>
+      <select name="jobMode">
+        <option value="">nach Vereinbarung</option>
+        <option value="one">ein Tag</option>
+        <option value="range">mehrere Tage (von – bis)</option>
+        <option value="choice">Termine zur Auswahl</option>
+      </select>
+      <div class="job-row" id="jobRange"><label>Von<input type="date" name="jobFrom"></label><label id="jobToWrap">Bis<input type="date" name="jobTo"></label></div>
+      <div id="jobChoiceWrap"><div id="jobChoices"></div><button type="button" id="btnAddJobDate">+ Termin</button></div>
+      <label id="jobTimeWrap">Beginn (optional)<input type="time" name="jobTime"></label>
+    </fieldset>
+    <label>Anrede<input type="text" name="salutation" maxlength="200" placeholder="Sehr geehrte Frau …,"></label>
+    <label>Einleitung<textarea name="intro" rows="3" maxlength="2000"></textarea></label>
+    <div class="d-label">Leistungen</div>
+    <div class="d-warn" id="offerStale" hidden><span id="offerStaleText"></span>
+      <button type="button" id="btnOfferRefresh">Aus Kalkulation neu übernehmen</button></div>
+    <label class="check"><input type="checkbox" name="pauschal"> Pauschalpreis (Leistungen ohne Einzelpreise)</label>
+    <label class="check" id="showItemsWrap"><input type="checkbox" name="showItems"> Einzelpreise im Angebot zeigen</label>
+    <div id="offerItems" class="offer-items"></div>
+    <button type="button" id="btnAddItem">+ Leistung</button>
+    <label id="offerNetWrap"><span id="offerNetLabel">Gesamtpreis netto</span><span class="unit-wrap"><input type="text" inputmode="decimal" name="net"><span class="unit">€</span></span></label>
+    <div class="calc-live" id="offerLive"></div>
+    <label>Gültig (Tage)<input type="number" name="validDays" min="1" max="365" class="num"></label>
+    <label>Schlusstext und Bedingungen<textarea name="closing" rows="4" maxlength="2000"></textarea></label>
+    <p id="offerError" class="error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btnOfferCancel">Schließen</button>
+      <span class="spacer"></span>
+      <button type="button" id="btnOfferDownload">⬇️ PDF herunterladen</button>
+      <button type="button" id="btnOfferShare" class="primary" hidden>📤 PDF teilen</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Rechnung (nur Admins): Entwurf bearbeiten, ausstellen, danach nur noch ansehen -->
+<dialog id="dlgInvoice">
+  <form id="formInvoice" method="dialog">
+    <h3 id="invTitle">Rechnung erstellen</h3>
+    <p class="hint" id="invFor"></p>
+    <p class="d-warn" id="invState" hidden></p>
+    <p class="hint warn" id="invNoCompany" hidden>Vor dem Ausstellen fehlen noch Angaben in den Firmendaten (UID-Nummer, gültige IBAN für den Zahlungs-Code). <button type="button" id="btnInvCompany">Firmendaten öffnen</button></p>
+    <fieldset id="invFields" class="plain">
+      <label>Kunde<input type="text" name="customer" maxlength="200"></label>
+      <label>Rechnungsanschrift<textarea name="addressLines" rows="2" maxlength="400" placeholder="Straße und Nr.&#10;PLZ Ort"></textarea></label>
+      <div class="addr-choices" id="invAddrChoices" hidden></div>
+      <label>UID-Nummer des Kunden (nur bei Firmen)<input type="text" name="customerUid" maxlength="40" placeholder="ATU…"></label>
+      <label id="invSubjectWrap">Betreff<input type="text" name="subjectLine" maxlength="300"></label>
+      <div class="job-row" id="invPlaces"><label>Leistung von<select id="invFrom"></select></label><label>nach<select id="invTo"></select></label></div>
+      <label>Einleitung auf der Rechnung<textarea name="intro" rows="2" maxlength="600"></textarea></label>
+      <label>Leistungsdatum<input type="text" name="serviceDate" maxlength="100" placeholder="z. B. 15.12.2026 oder 15.12. – 18.12.2026"></label>
+      <div class="d-label">Positionen (Beträge netto)</div>
+      <div id="invItems" class="offer-items"></div>
+      <button type="button" id="btnInvAddItem">+ Position</button>
+      <p class="hint">Eine Position ohne Betrag erscheint als Beschreibung ohne Preis.</p>
+      <div class="job-row">
+        <label>Umsatzsteuer<select name="taxRate"><option value="20">20 %</option><option value="13">13 %</option><option value="10">10 %</option><option value="0">0 % (Grund im Hinweis)</option></select></label>
+        <label>Zahlbar in (Tagen)<input type="number" name="payDays" min="0" max="90" class="num" placeholder="14"><small class="hint">0 = sofort nach Erhalt fällig</small></label>
+      </div>
+      <label>Hinweis auf der Rechnung<textarea name="note" rows="2" maxlength="2000"></textarea></label>
+    </fieldset>
+    <div class="calc-live" id="invLive"></div>
+    <p class="hint warn" id="invUidHint" hidden>Bei Firmenkunden muss ab 10.000 € brutto auch deren UID-Nummer auf der Rechnung stehen.</p>
+    <p id="invError" class="error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btnInvClose">Schließen</button>
+      <button type="button" id="btnInvDelete" class="danger">Entwurf löschen</button>
+      <span class="spacer"></span>
+      <button type="button" id="btnInvPreview">👁 Vorschau</button>
+      <button type="button" id="btnInvSave">Entwurf speichern</button>
+      <button type="button" id="btnInvIssue" class="primary">✓ Ausstellen</button>
+      <button type="button" id="btnInvStorno" class="danger">Stornieren</button>
+      <button type="button" id="btnInvPaid"></button>
+      <button type="button" id="btnInvPdf" class="primary">📄 PDF</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Alle Rechnungen (nur Admins) -->
+<dialog id="dlgInvoices">
+  <form method="dialog">
+    <h3>Alle Rechnungen</h3>
+    <div id="invSums" class="calc-live"></div>
+    <ul id="invList" class="inv-list"></ul>
+    <div class="actions"><span class="spacer"></span><button type="button" id="btnInvListClose">Schließen</button></div>
+  </form>
+</dialog>
+
+<!-- Firmendaten für den Briefkopf der Angebote (nur Admins) -->
+<dialog id="dlgCompany">
+  <form id="formCompany" method="dialog">
+    <h3>Firmendaten</h3>
+    <p class="hint">So stehen sie im Briefkopf und in der Fußzeile von Angeboten, Rechnungen und Übergabeprotokollen.</p>
+    <div class="logo-row">
+      <div class="logo-box"><img id="logoImg" alt="Firmenlogo" hidden><span id="logoNone" class="hint">Noch kein Logo</span></div>
+      <div class="logo-actions">
+        <button type="button" id="btnLogoPick">Logo auswählen</button>
+        <button type="button" id="btnLogoDel" hidden>Logo entfernen</button>
+        <input type="file" id="logoFile" accept="image/png,image/jpeg" hidden>
+        <p class="hint">PNG oder JPG. Es erscheint in der App, auf der Anmeldeseite und im Briefkopf.</p>
+      </div>
+    </div>
+    <div class="calc-grid">
+      <label class="wide">Firmenname<input type="text" name="name" placeholder="Name der Firma" required></label>
+      <label class="wide">Straße und Nr.<input type="text" name="street"></label>
+      <label class="wide">PLZ und Ort<input type="text" name="city"></label>
+      <label>Telefon<input type="text" name="phone"></label>
+      <label>E-Mail<input type="text" name="email"></label>
+      <label>Webseite<input type="text" name="web"></label>
+      <label>UID-Nummer<input type="text" name="uid" placeholder="ATU…"></label>
+      <label>Firmenbuch<input type="text" name="fn" placeholder="FN … , Gericht"></label>
+      <label>Bank<input type="text" name="bank"></label>
+      <label>IBAN<input type="text" name="iban"></label>
+      <label>BIC<input type="text" name="bic"></label>
+      <label>Farbe für Briefkopf<input type="color" name="color"></label>
+      <label>Angebot gültig (Tage)<input type="number" name="validDays" min="1" max="365" placeholder="14"></label>
+    </div>
+    <label>Einleitung (Vorlage)<textarea name="intro" rows="3"></textarea></label>
+    <label>Schlusstext und Bedingungen (Vorlage)<textarea name="closing" rows="4"></textarea></label>
+    <p id="companyError" class="error" hidden></p>
+    <div class="actions"><span class="spacer"></span>
+      <button type="button" id="btnCompanyCancel">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Standardsätze für die Kalkulation (nur Admins) -->
+<dialog id="dlgRates">
+  <form id="formRates" method="dialog">
+    <h3>Kalkulation: Standardsätze</h3>
+    <p class="hint">Diese Sätze schlägt die App bei jedem Termin vor. Im Termin kannst du jede Zahl ändern. Beträge netto in Euro.</p>
+    <fieldset><legend>Preise für den Kunden</legend><div class="calc-grid" id="ratesSell"></div></fieldset>
+    <fieldset><legend>Unsere Kosten</legend><div class="calc-grid" id="ratesCost"></div></fieldset>
+    <p id="ratesError" class="error" hidden></p>
+    <div class="actions"><span class="spacer"></span>
+      <button type="button" id="btnRatesCancel">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Mitarbeiter verwalten -->
+<!-- Auswertung (nur Admins) -->
+<dialog id="dlgStats" class="stats-dialog">
+  <div class="stats-head"><h3>📊 Auswertung</h3><select id="statsYear" aria-label="Jahr"></select></div>
+  <div id="statsBody"></div>
+  <p class="hint">Gezählt werden nur Rechnungen aus dieser App, nach Rechnungsdatum. Stornierte Rechnungen werden abgezogen. Damit „Offen“ stimmt, bezahlte Rechnungen bitte als bezahlt markieren.</p>
+  <div class="actions"><span class="spacer"></span><button type="button" id="btnStatsClose">Schließen</button></div>
+</dialog>
+
+<dialog id="dlgCustomers" class="cust-dialog">
+  <div id="custListView">
+    <h3>Kundenkartei</h3>
+    <input type="search" id="custSearch" placeholder="Suchen nach Name, Telefon oder Adresse" autocomplete="off">
+    <p class="hint" id="custCount"></p>
+    <div id="custRows" class="cust-rows"></div>
+  </div>
+  <form id="formCustomer" class="cust-detail" hidden>
+    <button type="button" id="btnCustBack" class="link-btn">‹ Zurück zur Liste</button>
+    <label>Name<input name="name" maxlength="200" required autocomplete="off"></label>
+    <div class="abs-row">
+      <label>Telefon<input name="phone" type="tel" maxlength="120" autocomplete="off"></label>
+      <label>E-Mail<input name="email" type="email" maxlength="120" autocomplete="off"></label>
+    </div>
+    <label>Adressen (eine pro Zeile)<textarea name="addresses" rows="3"></textarea></label>
+    <label>Notiz<textarea name="note" rows="2" maxlength="1000"></textarea></label>
+    <p id="custError" class="error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btnCustDelete" class="danger">Aus Kartei löschen</button>
+      <button type="button" id="btnCustNewEvent">+ Neuer Termin</button>
+      <span class="spacer"></span>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+    <h4 class="abs-h">Termine</h4>
+    <div id="custEvents" class="cust-sub"></div>
+    <h4 class="abs-h">Rechnungen</h4>
+    <div id="custInvoices" class="cust-sub"></div>
+  </form>
+  <div class="actions"><span class="spacer"></span><button type="button" id="btnCustClose">Schließen</button></div>
+</dialog>
+
+<dialog id="dlgProto" class="proto-dialog">
+  <h3>Übergabeprotokoll</h3>
+  <p class="hint" id="protoWhat"></p>
+  <form id="formProto">
+    <label class="check"><input type="checkbox" name="complete" checked> Alle Arbeiten sind erledigt und alles wurde ordnungsgemäß übergeben.</label>
+    <label class="check"><input type="checkbox" name="noDamage" checked> Es sind keine Schäden entstanden.</label>
+    <label id="protoDamWrap" hidden>Schäden (was, wo)<textarea name="damages" rows="3" maxlength="2000" placeholder="z. B. Kratzer an der Kommode im Wohnzimmer"></textarea>
+      <small class="hint">Bitte Schäden zusätzlich als Foto im Termin festhalten.</small></label>
+    <label><span id="protoRemLabel">Anmerkungen (freiwillig)</span><textarea name="remarks" rows="2" maxlength="2000"></textarea></label>
+    <div class="proto-work">
+      <label>Arbeitszeit von<input type="time" name="workFrom" required></label>
+      <label>bis<input type="time" name="workTo" required></label>
+      <label>Mitarbeiter vor Ort<input type="number" name="workers" min="1" max="99" step="1" inputmode="numeric" required></label>
+    </div>
+    <label>Name der Person, die unterschreibt<input name="customerName" maxlength="120" autocomplete="off" required></label>
+    <div class="sig-head"><span>Unterschrift</span><button type="button" id="btnSigClear" class="link-btn">Neu unterschreiben</button></div>
+    <canvas id="sigPad" class="sig-pad" width="900" height="300"></canvas>
+    <p id="protoError" class="error" hidden></p>
+    <div class="actions"><span class="spacer"></span><button type="button" id="btnProtoCancel">Abbrechen</button><button type="submit" class="primary">Unterschrieben speichern</button></div>
+  </form>
+</dialog>
+
+<!-- Unterschrift im Vollbild (Handy) -->
+<dialog id="dlgSig" class="sig-full">
+  <div class="sig-full-top"><b>Hier unterschreiben</b><span class="hint" id="sigFullHint">Tipp: Handy quer halten für mehr Platz</span></div>
+  <canvas id="sigBig"></canvas>
+  <div class="sig-full-bar"><button type="button" id="btnSigBigClear">Löschen</button><span class="spacer"></span><button type="button" id="btnSigBigCancel">Abbrechen</button><button type="button" id="btnSigBigOk" class="primary">Fertig</button></div>
+</dialog>
+
+<dialog id="dlgTimes" class="times-dialog">
+  <h3>Stundenliste</h3>
+  <div class="abs-row">
+    <label>Monat<input type="month" id="timesMonth"></label>
+    <label id="timesPersonWrap">Mitarbeiter<select id="timesPerson"></select></label>
+  </div>
+  <div id="timesBody"></div>
+  <div class="actions">
+    <button type="button" id="btnTimesCsv">⬇ Als Tabelle (CSV) herunterladen</button>
+    <span class="spacer"></span><button type="button" id="btnTimesClose">Schließen</button>
+  </div>
+</dialog>
+
+<dialog id="dlgAbsences" class="abs-dialog">
+  <h3>Urlaub und Krankenstand</h3>
+  <form id="formAbsence" class="abs-form">
+    <label id="absPersonWrap">Mitarbeiter<select name="person"></select></label>
+    <div class="abs-row">
+      <label>Von<input type="date" name="from" required></label>
+      <label>Bis<input type="date" name="to" required></label>
+    </div>
+    <div class="abs-row">
+      <label>Art<select name="kind"><option value="urlaub">🌴 Urlaub</option><option value="krank">🤒 Krankenstand</option><option value="sonstiges">📌 Sonstiges</option></select></label>
+      <label class="grow">Bemerkung (freiwillig)<input name="note" maxlength="200" autocomplete="off"></label>
+    </div>
+    <p id="absError" class="error" hidden></p>
+    <div class="actions"><span class="spacer"></span><button type="submit" class="primary">Eintragen</button></div>
+  </form>
+  <h4 class="abs-h">Aktuell und geplant</h4>
+  <div id="absList" class="abs-list"></div>
+  <div class="actions"><span class="spacer"></span><button type="button" id="btnAbsClose">Schließen</button></div>
+</dialog>
+
+<dialog id="dlgTypes" class="types-dialog">
+  <h3>Terminarten verwalten</h3>
+  <button type="button" id="btnTypeNew" class="primary type-new">+ Neue Terminart</button>
+  <p id="typeError" class="error" hidden></p>
+  <form id="formType" class="type-edit" hidden>
+    <h4 id="typeEditTitle">Neue Terminart</h4>
+    <div class="type-edit-row">
+      <label class="grow">Name<input name="name" maxlength="40" autocomplete="off" required></label>
+      <label>Farbe<input type="color" name="color" value="#1f5fa8"></label>
+    </div>
+    <label id="typeInvWrap">Bezeichnung auf der Rechnung (freiwillig)<input name="invoiceName" maxlength="60" autocomplete="off" placeholder="leer = wie bisher">
+      <small class="hint">Steht im Satz „Für unsere Leistungen, … erlauben wir uns zu verrechnen“, z. B. „Räumung“.</small></label>
+    <fieldset id="typeFields">
+      <legend>Felder</legend>
+      <p class="hint">Datum, Beginn, Ende, Mitarbeiter und Notiz gibt es bei jeder Terminart.</p>
+      <label>Kunde<select name="customer"><option value="">nicht verwenden</option><option value="opt">freiwillig</option><option value="req">Pflicht</option></select></label>
+      <label>Ort<select name="place"><option value="">kein Ort</option><option value="address">eine Adresse</option><option value="route">Adresse von und nach</option></select></label>
+      <label class="check" id="typePlaceReqWrap"><input type="checkbox" name="placeReq"> Adresse ist Pflicht</label>
+      <label class="check" id="typeAccessWrap"><input type="checkbox" name="access"> Stockwerk, Lift und Zugang abfragen</label>
+      <label>Telefonnummer<select name="phone"><option value="">nicht verwenden</option><option value="opt">freiwillig</option><option value="req">Pflicht</option></select></label>
+    </fieldset>
+    <p class="hint" id="typeFixedHint" hidden>Diese Terminart hat eigene Funktionen in der App. Deshalb sind ihre Felder fest.</p>
+    <div class="actions"><span class="spacer"></span><button type="button" id="btnTypeCancel">Abbrechen</button><button type="submit" class="primary">Speichern</button></div>
+  </form>
+  <div id="typeList" class="type-list"></div>
+  <div class="actions">
+    <span class="spacer"></span><button type="button" id="btnTypesClose">Schließen</button>
+  </div>
+</dialog>
+
+<dialog id="dlgUsers">
+  <h3>Mitarbeiter verwalten</h3>
+  <div id="userList"></div>
+  <p id="userError" class="error" hidden></p>
+  <form id="formNewUser" class="new-user">
+    <h4>Neuer Mitarbeiter</h4>
+    <label>Name<input name="name" required autocomplete="off"></label>
+    <label>Startpasswort (mind. 8 Zeichen)<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+    <label class="check"><input type="checkbox" name="admin"> Admin (darf Mitarbeiter verwalten)</label>
+    <p class="hint">Der Mitarbeiter meldet sich mit Name und Startpasswort an und legt dann ein eigenes Passwort fest.</p>
+    <div class="actions"><span class="spacer"></span><button type="submit" class="primary">Anlegen</button></div>
+  </form>
+  <div class="actions"><span class="spacer"></span><button type="button" id="btnUsersClose">Schließen</button></div>
+</dialog>
+
+<!-- Anmeldung -->
+<div id="loginView" hidden>
+  <form id="formLogin" class="login-card">
+    <img src="icon-192.png" alt="" class="login-logo">
+    <p class="login-name" id="loginBrand">Gewerkplan</p>
+    <h2 id="loginTitle">Anmelden</h2>
+    <p id="loginMsg" class="hint" hidden></p>
+    <label data-for="setup">Einrichtungscode<input name="code" autocomplete="off"></label>
+    <label data-for="login setup">Name<input name="name" autocomplete="username"></label>
+    <label data-for="change">Bisheriges Passwort (leer lassen beim ersten Mal)<input type="password" name="old" autocomplete="current-password"></label>
+    <label data-for="login setup change">Passwort<input type="password" name="password" autocomplete="current-password"></label>
+    <label data-for="setup change">Passwort wiederholen<input type="password" name="password2" autocomplete="new-password"></label>
+    <p id="loginError" class="error" hidden></p>
+    <button type="submit" class="primary big">Weiter</button>
+    <p class="hint" data-for="setup">Den Einrichtungscode findet ihr im Protokoll des Servers. Der erste Benutzer wird Admin.</p>
+  </form>
+</div>
+
+<script src="pdf.js"></script>
+<script src="qr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

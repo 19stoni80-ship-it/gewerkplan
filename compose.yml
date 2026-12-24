@@ -1,0 +1,33 @@
+# Jede Firma bekommt ihre eigene Instanz (eigene Container, eigene Daten).
+# Der Name steht in der Datei .env neben dieser Datei: INSTANCE=gewerkplan
+name: ${INSTANCE:-gewerkplan}
+
+services:
+  app:
+    build: .
+    container_name: ${INSTANCE:-gewerkplan}
+    restart: unless-stopped
+    environment:
+      API_HOST: ${INSTANCE:-gewerkplan}-api
+    depends_on:
+      - api
+    networks:
+      - web
+    # Keine ports: – der Zugriff läuft ausschließlich über den Caddy-Container (Netzwerk "web").
+
+  api:
+    build: ./server
+    container_name: ${INSTANCE:-gewerkplan}-api
+    restart: unless-stopped
+    volumes:
+      - daten:/data   # Termine, Mitarbeiter, Fotos, Logo – bleibt bei Updates erhalten
+    networks:
+      - web
+
+volumes:
+  daten:
+    name: ${INSTANCE:-gewerkplan}-daten
+
+networks:
+  web:
+    external: true
