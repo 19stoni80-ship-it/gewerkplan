@@ -119,6 +119,7 @@ const store = {
 const cache = store.get('cache', {});
 let events = cache.events || [];
 let absences = cache.absences || [];
+let partnerData = cache.partnerData || { partners: [], days: [] }; // belegte Tage der Partnerfirmen (nur Admins)
 typeCfg = cache.typeCfg || {}; buildTypes();
 let settings = Object.assign({
   people: cache.people || [],
@@ -159,10 +160,12 @@ async function api(method, url, body, raw, extra = {}) {
   if (!r.ok) throw Object.assign(new Error(data?.error || `Fehler ${r.status}`), { status: r.status });
   return data;
 }
-const cacheData = () => store.set('cache', { events, people: settings.people, typeCfg, absences });
+const cacheData = () => store.set('cache', { events, people: settings.people, typeCfg, absences, partnerData });
 async function loadAll() {
   const [u, e, ty, ab] = await Promise.all([api('GET', '/api/users'), api('GET', '/api/events'), api('GET', '/api/types').catch(() => null), api('GET', '/api/absences').catch(() => null)]);
   if (ab) absences = ab.absences || [];
+  if (me?.role !== 'admin') partnerData = { partners: [], days: [] };
+  else loadPartnerDays().catch(() => {});
   $('#btnCustSide').hidden = $('#btnStatsSide').hidden = me?.role !== 'admin';
   if (me?.role === 'admin') loadCustomers().catch(() => {});
   if (ty) { typeCfg = { items: ty.items || {} }; buildTypes(); }
@@ -231,6 +234,19 @@ function eventHtml(ev) {
       <span class="title">${esc(title)}</span><div class="meta">${esc(meta)}</div></span>
   </button>`;
 }
+/* Partnerfirmen im Kalender: nur Tag, ganzer/halber Tag und Art, nicht antippbar */
+const PART_LONG = { full: 'ganzer Tag', am: 'Vormittag', pm: 'Nachmittag' }, PART_SHORT = { full: '', am: '½ VM ', pm: '½ NM ' };
+const partnersOn = iso => partnerData.days.filter(d => d.date === iso).map(d => ({ ...d, p: partnerData.partners.find(p => p.id === d.partner) })).filter(d => d.p);
+const partnerText = d => `${d.p.name}: ${d.kind || 'belegt'}, ${PART_LONG[d.part]}`;
+// im Kalenderfeld nur das erste Wort des Namens, solange es eindeutig ist
+const partnerShort = p => { const w = p.name.split(' ')[0]; return w.length > 2 && partnerData.partners.filter(x => x.name.split(' ')[0] === w).length === 1 ? w : p.name; };
+const partnerChip = d => `<span class="p-chip" style="--c:${esc(d.p.color)}" title="${esc(partnerText(d))}">${PART_SHORT[d.part]}${esc(partnerShort(d.p))}: ${esc(d.kind || 'belegt')}</span>`;
+const partnerRow = d => `<div class="p-row" style="--c:${esc(d.p.color)}"><span aria-hidden="true">🤝</span><span class="p-name"><b>${esc(d.p.name)}</b> · ${esc(d.kind || 'belegt')}</span><span class="p-part">${PART_LONG[d.part]}</span></div>`;
+function renderPartnerLegend() {
+  const box = $('#partnerLegend'), ps = partnerData.partners;
+  box.hidden = !ps.length;
+  box.innerHTML = ps.length ? '<b>Partner:</b>' + ps.map(p => `<span><i style="--c:${esc(p.color)}"></i>${esc(p.name)}</span>`).join('') : '';
+}
 function dayGroupHtml(d, list, heading) {
   const iso = isoDate(d);
   const evs = eventsOn(iso, list);
@@ -238,6 +254,7 @@ function dayGroupHtml(d, list, heading) {
   return `<section class="day-group">
     ${heading ? `<h4 class="${iso === todayIso() ? 'today' : ''}">${esc(heading)}</h4>` : ''}
     ${abs.length ? `<div class="abs-line">${abs.map(a => esc(absLabel(a))).join(' · ')}</div>` : ''}
+    ${partnersOn(iso).map(partnerRow).join('')}
     ${evs.length ? evs.map(eventHtml).join('') : '<div class="empty">Keine Termine</div>'}
   </section>`;
 }
@@ -246,10 +263,10 @@ function render() {
   document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   const list = filtered();
   const v = $('#view');
-  renderSidebar();
+  renderSidebar(); renderPartnerLegend();
   if (view === 'day') {
     $('#rangeTitle').textContent = fmtLong(cursor);
-    v.innerHTML = DESK.matches ? renderDesktopGrid(list) : dayGroupHtml(cursor, list, '');
+    v.innerHTML = DESK.matches ? partnersOn(isoDate(cursor)).map(partnerRow).join('') + renderDesktopGrid(list) : dayGroupHtml(cursor, list, '');
   } else if (view === 'week') {
     const s = startOfWeek(cursor), e = addDays(s, 6);
     $('#rangeTitle').textContent = `${s.toLocaleDateString('de-AT')} – ${e.toLocaleDateString('de-AT')}`;
@@ -270,8 +287,9 @@ function render() {
         const t = typeById(ev.type);
         return `<span class="chip${resCls(ev)}" style="--c:${t.color}">${isReserved(ev) ? '? ' : ''}${esc(ev.start)} ${esc(eventTitle(ev))}</span>`;
       }).join('');
+      const ps = partnersOn(iso), pMax = DESK.matches ? 3 : 2;
       html += `<button class="cell ${d.getMonth() !== cursor.getMonth() ? 'other' : ''} ${iso === todayIso() ? 'today' : ''}" data-date="${iso}">
-        <span class="num">${d.getDate()}</span>${abs.length ? `<span class="abs-chip" title="${esc(abs.map(absLabel).join(', '))}">${esc(abs.map(a => absKind(a)[0] + ' ' + a.person).join(', '))}</span>` : ''}${chips}${evs.length > max ? `<div class="more">+${evs.length - max} weitere</div>` : ''}</button>`;
+        <span class="num">${d.getDate()}</span>${abs.length ? `<span class="abs-chip" title="${esc(abs.map(absLabel).join(', '))}">${esc(abs.map(a => absKind(a)[0] + ' ' + a.person).join(', '))}</span>` : ''}${chips}${evs.length > max ? `<div class="more">+${evs.length - max} weitere</div>` : ''}${ps.slice(0, pMax).map(partnerChip).join('')}${ps.length > pMax ? `<div class="more">+${ps.length - pMax} Partner</div>` : ''}</button>`;
     }
     v.innerHTML = `<div class="month">${html}</div>`;
   }
@@ -1098,7 +1116,7 @@ async function openSettings() {
   $('#uploadBox').hidden = !(local.length || lp.length) || store.get('uploaded', false);
   $('#exportBox').hidden = me?.role !== 'admin';
   $('#backupCard').hidden = me?.role !== 'admin' && $('#uploadBox').hidden;
-  renderCompanyPreview(); renderProtoList();
+  renderCompanyPreview(); renderProtoList(); renderPartners();
   syncSetNav(); showPane(setPane);  $('#uploadInfo').textContent = `Auf diesem Gerät liegen noch ${local.length} Termine und ${lp.length} Fotos aus der Zeit vor dem Login.`;
   updateNotifyButton();
   $('#dlgSettings').showModal();
@@ -1142,7 +1160,7 @@ $('#btnSettingsCancel').onclick = () => $('#dlgSettings').close();
 $('#btnLogout').onclick = async () => {
   await pushUnsubscribe(); // dieses Gerät bekommt nach dem Abmelden keine Nachrichten mehr
   try { await api('POST', '/api/logout', {}); } catch {}
-  me = null; events = []; absences = []; customers = []; $('#custList').innerHTML = ''; timesList = []; $('#timesBody').innerHTML = ''; $('#btnCustSide').hidden = $('#btnStatsSide').hidden = true; $('#statsBody').innerHTML = ''; $('#dlgStats').close(); store.set('cache', {}); $('#dlgSettings').close(); render(); showLogin('login');
+  me = null; events = []; absences = []; partnerData = { partners: [], days: [] }; customers = []; $('#custList').innerHTML = ''; timesList = []; $('#timesBody').innerHTML = ''; $('#btnCustSide').hidden = $('#btnStatsSide').hidden = true; $('#statsBody').innerHTML = ''; $('#dlgStats').close(); store.set('cache', {}); $('#dlgSettings').close(); render(); showLogin('login');
 };
 $('#btnChangePw').onclick = () => { $('#dlgSettings').close(); showLogin('change'); };
 
@@ -1169,6 +1187,69 @@ $('#btnExport').onclick = () => {
   a.download = `gewerkplan-sicherung-${todayIso()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+/* ---------- Partnerfirmen verwalten (Admins) ---------- */
+let partners = [], partnerCur = null;
+const pForm = $('#formPartner'), PARTNER_COLORS = ['#0f766e', '#7c3aed', '#b45309', '#be185d', '#0369a1', '#4d7c0f'];
+const partnerErr = m => { $('#partnerError').textContent = m; $('#partnerError').hidden = !m; };
+const partnerLinkOf = p => `${location.origin}/api/partner-feed/${p.token}.ics`;
+const whenText = ms => new Date(ms).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+async function loadPartnerDays() { partnerData = await api('GET', '/api/partner-days'); cacheData(); render(); }
+function partnerState(p) {
+  if (p.feedUrl && p.error) return ['warn', 'Fehler beim Abrufen'];
+  if (p.feedUrl && p.level !== 'off') return ['ok', p.seen ? 'verbunden' : 'wir sehen den Partner'];
+  if (p.feedUrl) return ['ok', 'nur wir sehen'];
+  return p.level === 'off' ? ['warn', 'nicht verbunden'] : p.seen ? ['ok', 'nur Partner sieht'] : ['warn', 'Einladung offen'];
+}
+async function renderPartners() {
+  if (me?.role !== 'admin') return;
+  try { partners = (await api('GET', '/api/partners')).partners; } catch (err) { $('#partnerList').innerHTML = `<p class="error">${esc(err.message)}</p>`; return; }
+  $('#partnerList').innerHTML = partners.map(p => {
+    const [cls, txt] = partnerState(p), sees = { type: 'Tag + Art', busy: 'nur „belegt“', off: 'nichts' }[p.level];
+    return `<button type="button" class="partner-item" data-partner="${esc(p.id)}"><i style="--c:${esc(p.color)}"></i><span class="p-name"><b>${esc(p.name)}</b><small>sieht: ${sees} · ihr seht: ${p.feedUrl ? `${p.count} ${p.count === 1 ? 'Eintrag' : 'Einträge'} ab heute` : 'noch nichts'}</small>${p.feedUrl && p.error ? `<small class="warn">${esc(p.error)}</small>` : ''}</span><span class="p-state ${cls}">${txt}</span></button>`;
+  }).join('') || '<p class="hint">Noch keine Partner verbunden.</p>';
+}
+function openPartner(p) {
+  partnerCur = p; partnerErr('');
+  $('#partnerTitle').textContent = p ? p.name : 'Partner hinzufügen';
+  pForm.name.value = p?.name || ''; pForm.color.value = p?.color || PARTNER_COLORS.find(c => !partners.some(x => x.color === c)) || PARTNER_COLORS[0];
+  pForm.level.value = p?.level || 'type'; pForm.feedUrl.value = p?.feedUrl || ''; pForm.showTitle.checked = !!p?.showTitle;
+  $('#partnerShare').hidden = !p; $('#btnPartnerDel').hidden = !p; $('#partnerFeedHead').textContent = (p ? '2. ' : '') + 'Link vom Partner' + (p ? '' : ' (falls schon da)');
+  if (p) {
+    $('#partnerLink').value = partnerLinkOf(p);
+    $('#partnerInfo').textContent = [p.level === 'off' ? 'Der Link ist gesperrt.' : p.seen ? `Zuletzt abgerufen: ${whenText(p.seen)}` : 'Noch nicht abgerufen.', p.fetched ? `Kalender des Partners zuletzt geladen: ${whenText(p.fetched)}` : ''].filter(Boolean).join(' ');
+  }
+  if (!$('#dlgPartner').open) $('#dlgPartner').showModal();
+}
+$('#btnPartnerNew').onclick = () => openPartner(null);
+$('#partnerList').addEventListener('click', e => { const b = e.target.closest('[data-partner]'); if (b) openPartner(partners.find(p => p.id === b.dataset.partner)); });
+$('#btnPartnerCancel').onclick = () => $('#dlgPartner').close();
+async function afterPartner(p) { await renderPartners(); loadPartnerDays().catch(() => {}); if (p) openPartner(p); else $('#dlgPartner').close(); }
+pForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = pForm.querySelector('[type=submit]'), isNew = !partnerCur; btn.disabled = true; partnerErr('');
+  try {
+    const { partner: p } = await api(isNew ? 'POST' : 'PATCH', '/api/partners' + (isNew ? '' : '/' + partnerCur.id), { name: pForm.name.value, color: pForm.color.value, level: pForm.level.value, feedUrl: pForm.feedUrl.value.trim(), showTitle: pForm.showTitle.checked });
+    await afterPartner(isNew || p.error ? p : null); // neu: offen lassen, damit man den Link gleich verschicken kann
+    if (p.feedUrl && p.error) partnerErr('Gespeichert, aber der Kalender des Partners lässt sich nicht laden: ' + p.error);
+  } catch (err) { partnerErr(err.message); } finally { btn.disabled = false; }
+});
+async function copyText(btn, text) {
+  try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = '✓ Kopiert'; setTimeout(() => { btn.textContent = t; }, 1500); }
+  catch { $('#partnerLink').select(); partnerErr('Kopieren geht hier nicht. Bitte den Link markieren und von Hand kopieren.'); }
+}
+$('#btnPartnerCopy').onclick = e => copyText(e.target, partnerLinkOf(partnerCur));
+$('#btnPartnerInvite').onclick = e => copyText(e.target, [`Hallo! Mit diesem Link seht ihr, an welchen Tagen ${brand.name || 'unsere Firma'} belegt ist:`, partnerLinkOf(partnerCur), '',
+  'In Gewerkplan: ⚙︎ → Partnerfirmen → Partner hinzufügen → Link vom Partner.', 'In Outlook: Kalender hinzufügen → Aus dem Internet abonnieren.', 'In Google Kalender (am PC): Weitere Kalender + → Per URL.', '',
+  'Schickt uns bitte auch euren Link, dann sehen wir eure belegten Tage. Bitte gebt den Link nicht weiter.'].join('\n'));
+$('#btnPartnerNewLink').onclick = async () => {
+  if (!confirm('Neuen Link erzeugen? Der bisherige gilt dann sofort nicht mehr, und der Partner braucht den neuen.')) return;
+  try { await afterPartner((await api('POST', `/api/partners/${partnerCur.id}/new-link`, {})).partner); } catch (err) { partnerErr(err.message); }
+};
+$('#btnPartnerDel').onclick = async () => {
+  if (!confirm(`${partnerCur.name} entfernen? Der Partner sieht dann nichts mehr von euch, und seine Tage verschwinden aus eurem Kalender.`)) return;
+  try { await api('DELETE', '/api/partners/' + partnerCur.id); await afterPartner(null); } catch (err) { partnerErr(err.message); }
 };
 
 /* ---------- Mitarbeiter verwalten (Admins) ---------- */
@@ -1994,7 +2075,7 @@ function renderDesktopGrid(list) {
     const d = addDays(s, i), iso = isoDate(d);
     const abs = absOn(iso);
     return { label: `${d.toLocaleDateString('de-AT', { weekday: 'short' })} <b>${d.getDate()}.${d.getMonth() + 1}.</b>` +
-      (abs.length ? `<small class="abs-tag" title="${esc(abs.map(absLabel).join(', '))}">${esc(abs.map(a => absKind(a)[0] + ' ' + a.person).join(', '))}</small>` : ''),
+      (abs.length ? `<small class="abs-tag" title="${esc(abs.map(absLabel).join(', '))}">${esc(abs.map(a => absKind(a)[0] + ' ' + a.person).join(', '))}</small>` : '') + partnersOn(iso).map(partnerChip).join(''),
       date: iso, today: iso === todayIso(), showPerson: true, match: e => e.date === iso };
   });
   return timeGridHtml(cols, list);

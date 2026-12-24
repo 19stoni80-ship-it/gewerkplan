@@ -673,3 +673,23 @@ button.primary.wa-btn { background: #1da851; border-color: #1da851; color: #fff;
 #logoFile[hidden] { display: none; }
 #formCompany input[type=color] { height: 42px; padding: 4px; }
 .brand-logo[src^="icon-"] { background: none; padding: 0; }
+
+/* ---------- Partnerfirmen ---------- */
+.partner-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 8px; font-size: .88rem; color: #3b4654; }
+.partner-legend[hidden] { display: none; }
+.partner-legend i, .partner-item i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--c); margin-right: 6px; flex: none; }
+.p-chip, .p-row { background: repeating-linear-gradient(135deg, #f8fafc 0 8px, #e9eef4 8px 16px); border-left: 4px solid var(--c); color: #3b4654; }
+.p-chip { display: block; border-radius: 4px; font-size: .72rem; font-weight: 400; padding: 2px 5px; margin-top: 3px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.p-row { display: flex; align-items: center; gap: 10px; border-radius: 8px; padding: 8px 12px; margin-bottom: 6px; }
+.p-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.p-part { background: #fff; border: 1px solid #cfd8e3; border-radius: 99px; padding: 1px 10px; font-size: .82rem; white-space: nowrap; }
+.partner-item { display: flex; align-items: center; width: 100%; text-align: left; gap: 6px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 2px; }
+.partner-item small { display: block; color: var(--muted); font-weight: 400; } .partner-item small.warn { color: #b3261e; }
+.p-state { border-radius: 99px; padding: 2px 10px; font-size: .8rem; white-space: nowrap; }
+.p-state.ok { background: #dcfce7; color: #166534; } .p-state.warn { background: #fef3c7; color: #92400e; }
+#btnPartnerNew { margin-top: 12px; }
+.partner-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; background: #f7f9fb; }
+.partner-box[hidden] { display: none; } .partner-box .hint { margin: 4px 0 6px; }
+.partner-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.partner-name { display: flex; gap: 10px; } .partner-name label:first-child { flex: 1; } .partner-name input[type=color] { height: 42px; width: 60px; padding: 4px; }
+@media (max-width: 899px) { .month .p-chip { font-size: 0; height: 7px; padding: 0; border-left-width: 8px; } }

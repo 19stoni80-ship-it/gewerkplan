@@ -49,6 +49,7 @@
   </aside>
   <main>
     <h2 id="rangeTitle"></h2>
+    <div id="partnerLegend" class="partner-legend" hidden></div>
     <div id="view"></div>
   </main>
 </div>
@@ -205,6 +206,7 @@
         <button type="button" data-pane="retentionBox" data-admin><span>🖼️</span> Fotos und Videos</button>
         <button type="button" data-pane="paneAbsence"><span>🌴</span> Urlaub und Krankenstand</button>
         <button type="button" data-pane="paneTimes"><span>⏱</span> Arbeitszeiten</button>
+        <button type="button" data-pane="panePartners" data-admin><span>🤝</span> Partnerfirmen</button>
         <button type="button" data-pane="paneRemind"><span>🔔</span> Erinnerungen</button>
         <button type="button" data-pane="backupCard"><span>💾</span> Sicherung</button>
       </nav>
@@ -290,6 +292,13 @@
           <h4 class="set-title"><span class="set-ico">⏱</span> Arbeitszeiten</h4>
           <p class="hint" id="timesPaneHint">Arbeitszeiten trägst du im Termin ein. Hier siehst du die Stundenliste pro Monat und kannst sie herunterladen.</p>
           <button type="button" id="btnTimes" class="primary">Stundenliste öffnen</button>
+        </section>
+
+        <section class="set-card" id="panePartners" data-admin>
+          <h4 class="set-title"><span class="set-ico">🤝</span> Partnerfirmen <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Verbundene Firmen sehen von euch nur: Tag, ganzer oder halber Tag und die Art der Arbeit. Kunden, Adressen, Uhrzeiten, Mitarbeiter, Fotos und Preise bleiben bei euch.</p>
+          <div id="partnerList"></div>
+          <button type="button" id="btnPartnerNew" class="primary">+ Partner hinzufügen</button>
         </section>
 
         <section class="set-card" id="paneRemind">
@@ -502,6 +511,37 @@
       <button type="button" id="btnCompanyCancel">Abbrechen</button>
       <button type="submit" class="primary">Speichern</button>
     </div>
+  </form>
+</dialog>
+
+<!-- Partnerfirma verbinden (nur Admins) -->
+<dialog id="dlgPartner">
+  <form id="formPartner" method="dialog">
+    <h3 id="partnerTitle">Partner hinzufügen</h3>
+    <div class="partner-name"><label>Name der Firma<input type="text" name="name" maxlength="60" required></label>
+      <label>Farbe<input type="color" name="color"></label></div>
+    <label>Was sieht der Partner von uns?<select name="level">
+      <option value="type">Tag, ganzer oder halber Tag und Art der Arbeit</option>
+      <option value="busy">Nur „belegt“ (ohne Art der Arbeit)</option>
+      <option value="off">Nichts (Link gesperrt)</option></select></label>
+    <div id="partnerShare" class="partner-box" hidden>
+      <b>1. Unser Link für den Partner</b>
+      <p class="hint">Schick ihn nur dieser Firma. Er passt für Gewerkplan, Outlook und Google Kalender.</p>
+      <input type="text" id="partnerLink" readonly aria-label="Unser Link für den Partner">
+      <div class="partner-btns"><button type="button" id="btnPartnerCopy">Link kopieren</button><button type="button" id="btnPartnerInvite">Einladung kopieren</button><button type="button" id="btnPartnerNewLink">Neuer Link</button></div>
+      <p class="hint" id="partnerInfo"></p>
+    </div>
+    <div class="partner-box">
+      <b id="partnerFeedHead">2. Link vom Partner</b>
+      <p class="hint">Den Link bekommt ihr vom Partner: aus Gewerkplan oder als veröffentlichten Kalender (iCal/ICS) aus Outlook oder Google.</p>
+      <input type="text" name="feedUrl" inputmode="url" maxlength="2000" placeholder="https://…" autocomplete="off" aria-label="Link vom Partner">
+      <label class="check"><input type="checkbox" name="showTitle"> Bei Outlook und Google auch die Titel der Termine anzeigen</label>
+      <p class="hint">Ohne Haken steht dort nur „belegt“. In den Titeln können Kundennamen des Partners stehen.</p>
+    </div>
+    <p id="partnerError" class="error" hidden></p>
+    <div class="actions"><button type="button" id="btnPartnerDel" class="danger" hidden>Entfernen</button><span class="spacer"></span>
+      <button type="button" id="btnPartnerCancel">Schließen</button>
+      <button type="submit" class="primary">Speichern</button></div>
   </form>
 </dialog>
 
