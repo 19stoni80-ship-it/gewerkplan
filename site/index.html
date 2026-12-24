@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><img src="icon-192.png" alt="" class="brand-logo"><h1 id="brandName">Gewerkplan</h1></div>
+  <div class="brand"><span class="brand-logos"><img src="icon-192.png" alt="" class="brand-logo"></span><h1 id="brandName">Gewerkplan</h1></div>
   <button id="btnSettings" class="icon-btn" aria-label="Einstellungen">⚙︎</button>
 </header>
 
@@ -28,6 +28,7 @@
     <button id="btnNext" aria-label="Weiter">›</button>
   </div>
   <div class="filters">
+    <select id="filterFirm" aria-label="Filter Firma" hidden></select>
     <select id="filterPerson" aria-label="Filter Person"><option value="">Alle Mitarbeiter</option></select>
     <select id="filterType" aria-label="Filter Terminart"><option value="">Alle Terminarten</option></select>
   </div>
@@ -60,6 +61,7 @@
 <dialog id="dlgEvent">
   <form id="formEvent" novalidate>
     <h3 id="formTitle">Neuer Termin</h3>
+    <div class="status-field" id="firmField" hidden><span class="staff-label">Firma *</span><div class="seg" id="firmBox"></div></div>
     <label>Terminart *
       <select name="type" required></select>
     </label>
@@ -200,7 +202,7 @@
         <button type="button" data-pane="paneCustomers" data-admin><span>📇</span> Kundenkartei</button>
         <button type="button" data-pane="paneStats" data-admin><span>📊</span> Auswertung</button>
         <button type="button" data-pane="paneProtocols" data-admin><span>✍️</span> Protokolle</button>
-        <button type="button" data-pane="paneCompany" data-admin><span>🏢</span> Firmendaten</button>
+        <button type="button" data-pane="paneCompany" data-admin><span>🏢</span> Meine Firmen</button>
         <button type="button" data-pane="paneRates" data-admin><span>💶</span> Kalkulation</button>
         <button type="button" data-pane="invoiceCfgBox" data-admin><span>🧾</span> Rechnungen</button>
         <button type="button" data-pane="retentionBox" data-admin><span>🖼️</span> Fotos und Videos</button>
@@ -231,7 +233,7 @@
 
         <section class="set-card" id="paneTypes" data-admin>
           <h4 class="set-title"><span class="set-ico">🏷️</span> Terminarten <span class="lock">🔒 nur Admins</span></h4>
-          <p class="hint">Eigene Terminarten anlegen, Name, Farbe und Reihenfolge ändern oder Arten löschen. Bestehende Termine bleiben beim Löschen erhalten. Änderungen gelten für alle in der Firma.</p>
+          <p class="hint">Leg die Terminarten an, die zu deiner Firma passen. Die vorgeschlagenen kannst du umbenennen oder löschen, einzeln oder alle auf einmal. Bestehende Termine bleiben beim Löschen erhalten. Änderungen gelten für alle in der Firma.</p>
           <button type="button" id="btnTypes" class="primary">Terminarten verwalten</button>
         </section>
 
@@ -254,10 +256,10 @@
         </section>
 
         <section class="set-card" id="paneCompany" data-admin>
-          <h4 class="set-title"><span class="set-ico">🏢</span> Firmendaten <span class="lock">🔒 nur Admins</span></h4>
-          <p class="hint">Name, Adresse, UID-Nummer und Bankverbindung. So stehen sie im Briefkopf und in der Fußzeile von Angeboten und Rechnungen, und die IBAN kommt in den Zahlungs-QR-Code.</p>
-          <div class="set-company" id="companyPreview"></div>
-          <button type="button" id="btnCompany" class="primary">Firmendaten bearbeiten</button>
+          <h4 class="set-title"><span class="set-ico">🏢</span> Meine Firmen <span class="lock">🔒 nur Admins</span></h4>
+          <p class="hint">Name, Adresse, UID-Nummer und Bankverbindung. So stehen sie im Briefkopf und in der Fußzeile von Angeboten und Rechnungen, und die IBAN kommt in den Zahlungs-QR-Code. Hast du mehrere Firmen, leg sie hier an: Jede hat ihr eigenes Logo, ihren Briefkopf und eigene Nummern für Angebote und Rechnungen. Kalender, Mitarbeiter und Kunden sind gemeinsam.</p>
+          <div id="companyPreview"></div>
+          <button type="button" id="btnFirmNew">+ Weitere Firma anlegen</button>
         </section>
 
         <section class="set-card" id="paneRates" data-admin>
@@ -268,6 +270,7 @@
 
         <section class="set-card" id="invoiceCfgBox" hidden>
           <h4 class="set-title"><span class="set-ico">🧾</span> Rechnungen <span class="lock">🔒 nur Admins</span></h4>
+          <label id="invoiceFirmWrap" hidden>Firma<select id="invoiceFirm"></select></label>
           <label>Nächste Rechnungsnummer<span class="inline-row"><input type="text" id="invoiceNext" maxlength="32" placeholder="2026-0001">
             <button type="button" id="btnInvoiceNext">Speichern</button></span></label>
           <p class="hint" id="invoiceNextInfo">Die App zählt danach lückenlos weiter. Trag hier die Nummer ein, die eure nächste Rechnung bekommen soll.</p>
@@ -383,7 +386,7 @@
   <form id="formOffer" method="dialog">
     <h3 id="offerTitle">Angebot erstellen</h3>
     <p class="hint" id="offerFor"></p>
-    <p class="hint warn" id="offerNoCompany" hidden>Tipp: UID-Nummer und Bankverbindung fehlen noch. Trag sie unter ⚙︎ → „Firmendaten für Angebote“ ein, dann stehen sie in der Fußzeile.</p>
+    <p class="hint warn" id="offerNoCompany" hidden>Tipp: UID-Nummer und Bankverbindung fehlen noch. Trag sie unter ⚙︎ → „Meine Firmen“ ein, dann stehen sie in der Fußzeile.</p>
     <label>Betreff<input type="text" name="subject" maxlength="200"></label>
     <label>Kunde<input type="text" name="customer" maxlength="200"></label>
     <label>Anschrift des Kunden<textarea name="addressLines" rows="2" maxlength="400" placeholder="Straße und Nr.&#10;PLZ Ort"></textarea></label>
@@ -478,8 +481,9 @@
 <!-- Firmendaten für den Briefkopf der Angebote (nur Admins) -->
 <dialog id="dlgCompany">
   <form id="formCompany" method="dialog">
-    <h3>Firmendaten</h3>
+    <h3 id="companyTitle">Firmendaten</h3>
     <p class="hint">So stehen sie im Briefkopf und in der Fußzeile von Angeboten, Rechnungen und Übergabeprotokollen.</p>
+    <p class="hint" id="logoLater" hidden>Das Logo kannst du nach dem ersten Speichern hinzufügen.</p>
     <div class="logo-row">
       <div class="logo-box"><img id="logoImg" alt="Firmenlogo" hidden><span id="logoNone" class="hint">Noch kein Logo</span></div>
       <div class="logo-actions">
@@ -501,13 +505,14 @@
       <label>Bank<input type="text" name="bank"></label>
       <label>IBAN<input type="text" name="iban"></label>
       <label>BIC<input type="text" name="bic"></label>
-      <label>Farbe für Briefkopf<input type="color" name="color"></label>
+      <label>Kürzel (bis 4 Zeichen)<input type="text" name="short" maxlength="4" placeholder="automatisch"></label>
+      <label>Farbe der Firma<input type="color" name="color"></label>
       <label>Angebot gültig (Tage)<input type="number" name="validDays" min="1" max="365" placeholder="14"></label>
     </div>
     <label>Einleitung (Vorlage)<textarea name="intro" rows="3"></textarea></label>
     <label>Schlusstext und Bedingungen (Vorlage)<textarea name="closing" rows="4"></textarea></label>
     <p id="companyError" class="error" hidden></p>
-    <div class="actions"><span class="spacer"></span>
+    <div class="actions"><button type="button" id="btnFirmDel" class="danger" hidden>Firma löschen</button><span class="spacer"></span>
       <button type="button" id="btnCompanyCancel">Abbrechen</button>
       <button type="submit" class="primary">Speichern</button>
     </div>
@@ -520,6 +525,7 @@
     <h3 id="partnerTitle">Partner hinzufügen</h3>
     <div class="partner-name"><label>Name der Firma<input type="text" name="name" maxlength="60" required></label>
       <label>Farbe<input type="color" name="color"></label></div>
+    <label id="partnerFirmWrap" hidden>Termine welcher Firma?<select name="firm"></select></label>
     <label>Was sieht der Partner von uns?<select name="level">
       <option value="type">Tag, ganzer oder halber Tag und Art der Arbeit</option>
       <option value="busy">Nur „belegt“ (ohne Art der Arbeit)</option>
@@ -563,7 +569,7 @@
 <!-- Mitarbeiter verwalten -->
 <!-- Auswertung (nur Admins) -->
 <dialog id="dlgStats" class="stats-dialog">
-  <div class="stats-head"><h3>📊 Auswertung</h3><select id="statsYear" aria-label="Jahr"></select></div>
+  <div class="stats-head"><h3>📊 Auswertung</h3><select id="statsFirm" aria-label="Firma" hidden></select><select id="statsYear" aria-label="Jahr"></select></div>
   <div id="statsBody"></div>
   <p class="hint">Gezählt werden nur Rechnungen aus dieser App, nach Rechnungsdatum. Stornierte Rechnungen werden abgezogen. Damit „Offen“ stimmt, bezahlte Rechnungen bitte als bezahlt markieren.</p>
   <div class="actions"><span class="spacer"></span><button type="button" id="btnStatsClose">Schließen</button></div>
@@ -687,6 +693,8 @@
     <div class="actions"><span class="spacer"></span><button type="button" id="btnTypeCancel">Abbrechen</button><button type="submit" class="primary">Speichern</button></div>
   </form>
   <div id="typeList" class="type-list"></div>
+  <button type="button" id="btnTypesClear" class="danger">Alle Vorschläge löschen</button>
+  <details id="typeGoneBox" hidden><summary></summary><div id="typeGone" class="type-list"></div></details>
   <div class="actions">
     <span class="spacer"></span><button type="button" id="btnTypesClose">Schließen</button>
   </div>
@@ -710,7 +718,7 @@
 <!-- Anmeldung -->
 <div id="loginView" hidden>
   <form id="formLogin" class="login-card">
-    <img src="icon-192.png" alt="" class="login-logo">
+    <div class="login-logos"><img src="icon-192.png" alt="" class="login-logo"></div>
     <p class="login-name" id="loginBrand">Gewerkplan</p>
     <h2 id="loginTitle">Anmelden</h2>
     <p id="loginMsg" class="hint" hidden></p>

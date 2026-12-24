@@ -129,23 +129,41 @@ let settings = Object.assign({
 }, store.get('settings', {}));
 const saveSettings = () => { const { people, me, ...prefs } = settings; store.set('settings', prefs); };
 
-/* ---------- Firma: Name, Farbe und Logo kommen aus den Firmendaten ---------- */
-let brand = store.get('brand', { name: '', color: '', logo: null });
-function showBrand(b) {
-  if (b) { brand = b; store.set('brand', b); }
-  const name = brand.name || 'Gewerkplan';
-  $('#brandName').textContent = $('#loginBrand').textContent = name;
-  document.title = brand.name ? `${brand.name} – Gewerkplan` : 'Gewerkplan';
-  for (const el of document.querySelectorAll('.brand-logo, .login-logo')) {
-    el.onerror = () => { el.onerror = null; el.src = 'icon-192.png'; };
-    el.src = brand.logo ? `/api/logo?v=${brand.logo}` : 'icon-192.png';
-  }
-  $('#logoImg').hidden = $('#btnLogoDel').hidden = !brand.logo; $('#logoNone').hidden = !!brand.logo;
-  if (brand.logo) $('#logoImg').src = `/api/logo?v=${brand.logo}`;
+/* ---------- Firmen: Name, Farbe und Logo aus „Meine Firmen“; ein Inhaber kann mehrere haben ---------- */
+const NO_FIRM = { id: '', name: '', short: '', color: '', logo: null };
+let firms = store.get('firms', []);
+const multiFirm = () => firms.length > 1;
+const firmOf = x => firms.find(f => f.id === x?.firm) || firms[0] || NO_FIRM; // ohne Angabe: erste Firma
+const firmName = f => f.name || 'Firma ohne Namen';
+const LEGAL_FORM = /^(gmbh|ges\.?m\.?b\.?h\.?|kg|og|ag|e\.?u\.?|co\.?|und|&)$/i;
+const firmShort = f => (f.short || f.name.split(/[\s+-]+/).filter(w => /^[\p{L}\d&]/u.test(w) && !LEGAL_FORM.test(w)).map(w => w[0]).join('').slice(0, 3) || '?').toUpperCase();
+const firmColor = f => f.color || DEFAULT_COLOR;
+const logoUrl = f => f.logo ? `/api/logo/${f.id}?v=${f.logo}` : 'icon-192.png';
+const firmTag = ev => { if (!multiFirm()) return ''; const f = firmOf(ev), c = firmColor(f); return `<span class="firm-tag" style="background:${esc(c)};color:${inkOn(c)}" title="${esc(firmName(f))}">${esc(firmShort(f))}</span>`; };
+const firmSel = () => multiFirm() ? $('#filterFirm').value : '';
+function fillFirmSelect(sel, all) {
+  const keep = sel.value;
+  sel.innerHTML = (all ? `<option value="">${esc(all)}</option>` : '') + firms.map(f => `<option value="${esc(f.id)}">${esc(firmName(f))}</option>`).join('');
+  sel.value = firms.some(f => f.id === keep) ? keep : all ? '' : firms[0]?.id || '';
 }
-const loadBrand = () => api('GET', '/api/brand').then(showBrand).catch(() => {});
+// Kopfzeile und Anmeldung: Logos aller Firmen, oder nur der im Filter gewählten
+function showBrand(b) {
+  if (b) {
+    firms = b.firms || []; store.set('firms', firms);
+    const first = !$('#filterFirm').options.length; fillFirmSelect($('#filterFirm'), 'Alle Firmen');
+    if (first) { const s = store.get('firmFilter', ''); if (firms.some(f => f.id === s)) $('#filterFirm').value = s; }
+  }
+  $('#filterFirm').hidden = !multiFirm();
+  const sel = firmSel(), named = firms.filter(f => f.name || f.logo), shown = sel ? firms.filter(f => f.id === sel) : named;
+  const logos = (list, cls) => { const l = list.filter(f => f.logo); return (l.length ? l : [NO_FIRM]).map(f => `<img src="${esc(logoUrl(f))}" alt="${esc(f.name)}" class="${cls}">`).join(''); };
+  $('.brand-logos').innerHTML = logos(shown, 'brand-logo'); $('.login-logos').innerHTML = logos(named, 'login-logo');
+  $('#brandName').textContent = shown.map(f => f.name).filter(Boolean).join(' · ') || 'Gewerkplan';
+  $('#loginBrand').textContent = named.map(f => f.name).filter(Boolean).join(' · ') || 'Gewerkplan';
+  document.title = named[0]?.name ? `${named.map(f => f.name).join(' · ')} – Gewerkplan` : 'Gewerkplan';
+}
+const loadBrand = () => api('GET', '/api/brand').then(b => { showBrand(b); if (me) render(); }).catch(() => {});
 
-/* ---------- Server-Zugriff ---------- */
+/* ---------- Server-Zugriff ---------- *//* ---------- Server-Zugriff ---------- */
 let me = null;      // angemeldeter Mitarbeiter
 let users = [];     // alle Mitarbeiter
 async function api(method, url, body, raw, extra = {}) {
@@ -196,11 +214,14 @@ const eventStart = ev => new Date(`${ev.date}T${ev.start}`);
 let view = 'day';
 let cursor = new Date(); cursor.setHours(0, 0, 0, 0);
 const $ = sel => document.querySelector(sel);
+// Logo nicht ladbar (z. B. offline): Standardbild
+for (const box of ['.brand-logos', '.login-logos']) $(box).addEventListener('error', e => { if (!e.target.src.endsWith('icon-192.png')) e.target.src = 'icon-192.png'; }, true);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function filtered() {
   const p = $('#filterPerson').value, t = $('#filterType').value;
-  return events.filter(e => (!p || staff(e).includes(p)) && (!t || (t === '_reserviert' ? isReserved(e) : e.type === t)));
+  const f = firmSel();
+  return events.filter(e => (!f || firmOf(e).id === f) && (!p || staff(e).includes(p)) && (!t || (t === '_reserviert' ? isReserved(e) : e.type === t)));
 }
 function eventsOn(iso, list) {
   return list.filter(e => e.date === iso).sort((a, b) => a.start.localeCompare(b.start));
@@ -220,7 +241,7 @@ function refreshSelects() {
   const used = ALL_TYPES.filter(t => t.deleted && events.some(e => e.type === t.id)).map(t => [t.id, t.name + ' (gelöscht)']);
   fillSelect($('#filterPerson'), people, 'Alle Mitarbeiter');
   fillSelect($('#filterType'), [...(me?.role === 'admin' ? [['_reserviert', '? Nur reservierte']] : []), ...types, ...used], 'Alle Terminarten');
-  fillSelect($('#formEvent').type, types);
+  fillSelect($('#formEvent').type, types.length ? types : [['', OTHER.name]]); // alle Arten gelöscht: „Sonstiges“
 }
 
 /* ---------- Darstellung ---------- */
@@ -230,7 +251,7 @@ function eventHtml(ev) {
   const meta = [staff(ev).join(', '), eventPlace(ev), ev.photos ? `📷 ${ev.photos}` : '', ev.videos ? `🎥 ${ev.videos}` : '', ev.files ? `📄 ${ev.files}` : ''].filter(Boolean).join(' · ');
   return `<button class="event${resCls(ev)}" style="--c:${t.color}" data-id="${esc(ev.id)}">
     <span class="time">${esc(ev.start)}–${esc(ev.end)}</span>
-    <span class="info">${isReserved(ev) ? '<span class="res-badge">Reserviert</span>' : ''}<span class="badge" style="--c:${t.color}">${esc(t.name)}</span>
+    <span class="info">${firmTag(ev)}${isReserved(ev) ? '<span class="res-badge">Reserviert</span>' : ''}<span class="badge" style="--c:${t.color}">${esc(t.name)}</span>
       <span class="title">${esc(title)}</span><div class="meta">${esc(meta)}</div></span>
   </button>`;
 }
@@ -285,7 +306,7 @@ function render() {
       const abs = absOn(iso);
       const chips = evs.slice(0, max).map(ev => {
         const t = typeById(ev.type);
-        return `<span class="chip${resCls(ev)}" style="--c:${t.color}">${isReserved(ev) ? '? ' : ''}${esc(ev.start)} ${esc(eventTitle(ev))}</span>`;
+        return `<span class="chip${resCls(ev)}" style="--c:${t.color}">${firmTag(ev)}${isReserved(ev) ? '? ' : ''}${esc(ev.start)} ${esc(eventTitle(ev))}</span>`;
       }).join('');
       const ps = partnersOn(iso), pMax = DESK.matches ? 3 : 2;
       html += `<button class="cell ${d.getMonth() !== cursor.getMonth() ? 'other' : ''} ${iso === todayIso() ? 'today' : ''}" data-date="${iso}">
@@ -349,12 +370,16 @@ function openForm(ev, preset = {}) {
   refreshSelects();
   $('#formTitle').textContent = ev ? 'Termin bearbeiten' : 'Neuer Termin';
   form.reset();
-  const base = ev || { type: TYPES[0].id, date: isoDate(cursor), start: '08:00', end: '09:00',
+  const base = ev || { type: TYPES[0]?.id || '', date: isoDate(cursor), start: '08:00', end: '09:00',
     people: settings.me && settings.people.includes(settings.me) ? [settings.me] : [], ...preset };
   // Termin mit gelöschter Art: seine Art bleibt wählbar
   if (base.type != null && ![...form.type.options].some(o => o.value === base.type)) form.type.add(new Option(typeById(base.type).name, base.type));
   for (const k of ['type', 'date', 'start', 'end', 'note']) form[k].value = base[k] || '';
   form.status.value = base.status || '';
+  // Firma: bei neuen Terminen nur vorgewählt, wenn sie eindeutig ist (Filter oder Besichtigung), sonst bewusst wählen
+  $('#firmField').hidden = !multiFirm(); $('#firmBox').classList.remove('invalid');
+  const fid = ev || preset.firm ? firmOf(base).id : firmSel(), lock = ev && me?.role !== 'admin';
+  $('#firmBox').innerHTML = multiFirm() ? firms.map(f => `<label><input type="radio" name="firm" value="${esc(f.id)}"${f.id === fid ? ' checked' : ''}${lock ? ' disabled' : ''}><span>${esc(firmName(f))}</span></label>`).join('') : '';
   $('#formEvent .status-field').hidden = me?.role !== 'admin'; // Reserviert/Fix nur für Admins
   renderStaff(ev ? staff(ev) : base.people);
   markAbsentStaff();
@@ -371,7 +396,7 @@ function openForm(ev, preset = {}) {
 }
 function validate() {
   const t = typeById(form.type.value);
-  const required = ['type', 'date', 'start', 'end', ...t.fields.filter(([, r]) => r).map(([k]) => k)];
+  const required = [...(TYPES.length ? ['type'] : []), 'date', 'start', 'end', ...t.fields.filter(([, r]) => r).map(([k]) => k)];
   const missing = [];
   form.querySelectorAll('.invalid').forEach(el => el.classList.remove('invalid'));
   for (const k of required) {
@@ -380,6 +405,8 @@ function validate() {
   const box = $('#staffBox');
   box.classList.remove('invalid');
   if (!checkedStaff().length) { box.classList.add('invalid'); missing.splice(0, 0, 'Mitarbeiter'); }
+  const noFirm = multiFirm() && !form.querySelector('[name=firm]:checked');
+  $('#firmBox').classList.toggle('invalid', noFirm); if (noFirm) missing.unshift('Firma');
   const errors = [];
   if (me && me.role !== 'admin' && checkedStaff().length && !checkedStaff().includes(me.name)) {
     box.classList.add('invalid'); errors.push('Du kannst nur Termine speichern, bei denen du selbst eingeteilt bist.');
@@ -402,6 +429,7 @@ form.addEventListener('submit', async e => {
   const data = {};
   for (const k of ['type', 'date', 'start', 'end', 'note']) data[k] = form[k].value.trim();
   data.status = form.status.value;
+  data.firm = form.querySelector('[name=firm]:checked')?.value || firmOf(events.find(x => x.id === formEventId)).id;
   data.people = checkedStaff();
   data.person = data.people[0]; // für ältere Versionen
   const own = t.fields.map(([k]) => k);
@@ -418,6 +446,7 @@ form.addEventListener('submit', async e => {
     const saved = (await api('PUT', '/api/events/' + encodeURIComponent(formEventId), ev)).event;
     const i = events.findIndex(x => x.id === formEventId);
     if (i >= 0) events[i] = saved; else events.push(saved);
+    if (old && saved.series && firmOf(old).id !== saved.firm) loadAll().catch(() => {}); // Firma gilt für alle Tage
     cacheData();
     // Kalkulation aus der Besichtigung übernehmen
     if (!old && linkFromVisit && me?.role === 'admin') {
@@ -454,8 +483,8 @@ const visitWarning = id => { const n = events.filter(x => x.fromVisit === id).le
 // Einziger Auftrag zu einer Besichtigung: deren Fotos und Videos gehen beim Löschen mit
 let retentionLive = false;
 const followWarning = id => { const ev = events.find(x => x.id === id);
-  if (!retentionLive || !ev?.fromVisit || !['uebersiedlung', 'raeumung'].includes(ev.type)) return '';
-  const others = events.filter(x => x.fromVisit === ev.fromVisit && x.id !== id && ['uebersiedlung', 'raeumung'].includes(x.type)).length;
+  if (!retentionLive || !ev?.fromVisit || !isOrder(ev.type)) return '';
+  const others = events.filter(x => x.fromVisit === ev.fromVisit && x.id !== id && isOrder(x.type)).length;
   return others ? '' : '\n\nHinweis: Das ist der einzige Auftrag zu dieser Besichtigung. Fotos und Videos der Besichtigung werden dann ebenfalls gelöscht.'; };
 const rootWarning = (id, others) => others ? ` Die Fotos und PDFs liegen bei diesem ersten Tag und verschwinden dann auch bei den ${others} anderen Tagen.` : '';
 $('#btnDelete').onclick = async () => {
@@ -786,13 +815,14 @@ async function openDetail(id) {
 
   const create = ev.type === 'besichtigung' ? `<div class="followup">
       <div class="followup-title">Aus dieser Besichtigung anlegen:</div>
-      ${FOLLOW_UP_TYPES.filter(id => !typeById(id).deleted).map(id => { const t2 = typeById(id); return `<button type="button" class="followup-btn" data-new="${id}" style="--c:${t2.color}">+ ${esc(t2.name)}</button>`; }).join('')}
+      ${followUpTypes().map(t2 => { const id = t2.id; return `<button type="button" class="followup-btn" data-new="${id}" style="--c:${t2.color}">+ ${esc(t2.name)}</button>`; }).join('')}
     </div>` : '';
   const changed = ev.updatedBy ? `<div class="d-foot">Zuletzt geändert von ${esc(ev.updatedBy)}, ${esc(new Date(ev.updated).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' }))}</div>` : '';
   $('#detailBody').innerHTML = `<div class="detail" style="--c:${t.color}">
     <header class="d-head">
       <span class="badge" style="--c:${t.color}">${esc(t.name)}</span>${isReserved(ev) ? ' <span class="res-badge">Reserviert</span>' : ''}
       <h3>${esc(eventTitle(ev))}</h3>
+      ${multiFirm() ? `<div class="d-firm">${firmTag(ev)} ${esc(firmName(firmOf(ev)))}</div>` : ''}
       <div class="d-when">📅 ${esc(fmtLong(parseDate(ev.date)))}<br>🕒 ${esc(ev.start)} – ${esc(ev.end)} Uhr</div>
       <button type="button" class="wa-btn d-wa" id="btnDetailWa">📲 Per WhatsApp senden</button>
     </header>
@@ -846,7 +876,7 @@ async function openDetail(id) {
   }
   // Besichtigung ohne Auftrag: Fotos und Videos sofort löschen (nur Admins)
   if (me?.role === 'admin' && ev.type === 'besichtigung' && ownMedia && detailId === ev.id
-    && !events.some(x => x.fromVisit === ev.id && ['uebersiedlung', 'raeumung'].includes(x.type))) {
+    && !events.some(x => x.fromVisit === ev.id && isOrder(x.type))) {
     const anchor = $('#detailBody .detail > .followup') || $('#detailBody .detail > .d-foot');
     (anchor || $('#detailBody .detail')).insertAdjacentHTML(anchor ? 'beforebegin' : 'beforeend',
       '<button type="button" class="danger no-order-btn" id="btnNoOrder">🚫 Kein Auftrag: Fotos und Videos jetzt löschen</button>');
@@ -854,12 +884,14 @@ async function openDetail(id) {
 }
 $('#btnDetailClose').onclick = () => $('#dlgDetail').close();
 // Folgetermin aus Besichtigung: Kundendaten übernehmen
-const FOLLOW_UP_TYPES = ['angebot', 'uebersiedlung', 'raeumung', 'hv'];
+const followUpTypes = () => TYPES.filter(t => !['besichtigung', 'lager'].includes(t.id));
+// Auftrag = alles außer Besichtigung, Büro, Lager und Halteverbot (wie am Server)
+const isOrder = type => !!type && !['besichtigung', 'angebot', 'lager', 'hv'].includes(type);
 function followUpPreset(visit, type) {
-  const p = { type, customer: visit.customer, phone: visit.phone, people: staff(visit), fromVisit: visit.id,
+  const p = { type, customer: visit.customer, phone: visit.phone, people: staff(visit), fromVisit: visit.id, firm: firmOf(visit).id,
     note: `Aus Besichtigung vom ${parseDate(visit.date).toLocaleDateString('de-AT')}` + (visit.note ? `\n${visit.note}` : '') };
   const acc = ['floor', 'lift', 'carry', 'noParking', 'access'];
-  if (type === 'uebersiedlung') {
+  if (typeById(type).fields.some(([k]) => k === 'fromAddress')) {
     p.fromAddress = visit.address;
     acc.forEach(k => p['from' + k[0].toUpperCase() + k.slice(1)] = visit[k]);
   } else {
@@ -923,7 +955,7 @@ function waOptions(ev) {
 function waBuild(ev, on) {
   const t = typeById(ev.type), L = [];
   const fmtD = x => { const d = parseDate(x.date); return ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][d.getDay()] + ' ' + d.toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }); };
-  L.push(brand.name ? `*Termin ${brand.name}*` : '*Termin*');
+  L.push(firmOf(ev).name ? `*Termin ${firmOf(ev).name}*` : '*Termin*');
   if (isReserved(ev)) L.push('⚠️ Reserviert, noch nicht fix');
   if (on.when) {
     if (on.allDays) { L.push(`📅 ${seriesOf(ev).length} Tage:`); for (const x of seriesOf(ev)) L.push(`• ${fmtD(x)}, ${x.start} – ${x.end} Uhr${isReserved(x) && !isReserved(ev) ? ' (reserviert)' : ''}`); }
@@ -1141,11 +1173,14 @@ $('#setNav').addEventListener('click', e => { const b = e.target.closest('[data-
 async function renderCompanyPreview() {
   const box = $('#companyPreview'); if (me?.role !== 'admin') return;
   try {
-    company = null; const co = withDefaults(await getCompany());
-    box.innerHTML = `${co.name ? `<b>${esc(co.name)}</b>` : '<b class="miss">Firmenname fehlt noch</b>'}<br>${esc([co.street, co.city].filter(Boolean).join(', '))}<br>
-      <span class="${co.uid ? '' : 'miss'}">UID: ${esc(co.uid || 'fehlt noch')}</span> · <span class="${QR.ibanOk(co.iban) ? '' : 'miss'}">IBAN: ${esc(co.iban || 'fehlt noch')}</span>`;
-  } catch { box.innerHTML = ''; }
+    companies = null; await getCompany();
+    box.innerHTML = companies.map(f => { const co = f.company; return `<button type="button" class="set-company firm-item" data-firm="${esc(f.id)}">
+      <img src="${esc(logoUrl(f))}" alt=""><span>${co.name ? `<b>${esc(co.name)}</b>` : '<b class="miss">Firmenname fehlt noch</b>'}<br>${esc([co.street, co.city].filter(Boolean).join(', '))}<br>
+      <span class="${co.uid ? '' : 'miss'}">UID: ${esc(co.uid || 'fehlt noch')}</span> · <span class="${QR.ibanOk(co.iban) ? '' : 'miss'}">IBAN: ${esc(co.iban || 'fehlt noch')}</span></span><span class="firm-edit">Bearbeiten ›</span></button>`; }).join('');
+  } catch (err) { box.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
 }
+$('#companyPreview').addEventListener('click', e => { const b = e.target.closest('[data-firm]'); if (b) openCompany(b.dataset.firm); });
+$('#btnFirmNew').onclick = () => openCompany(null);
 // Enter im Feld „Nächste Rechnungsnummer“ speichert nur die Nummer
 $('#invoiceNext').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#btnInvoiceNext').click(); } });
 sForm.addEventListener('submit', () => {
@@ -1214,6 +1249,7 @@ function openPartner(p) {
   partnerCur = p; partnerErr('');
   $('#partnerTitle').textContent = p ? p.name : 'Partner hinzufügen';
   pForm.name.value = p?.name || ''; pForm.color.value = p?.color || PARTNER_COLORS.find(c => !partners.some(x => x.color === c)) || PARTNER_COLORS[0];
+  fillFirmSelect(pForm.firm, 'Alle meine Firmen'); pForm.firm.value = p?.firm || ''; $('#partnerFirmWrap').hidden = !multiFirm();
   pForm.level.value = p?.level || 'type'; pForm.feedUrl.value = p?.feedUrl || ''; pForm.showTitle.checked = !!p?.showTitle;
   $('#partnerShare').hidden = !p; $('#btnPartnerDel').hidden = !p; $('#partnerFeedHead').textContent = (p ? '2. ' : '') + 'Link vom Partner' + (p ? '' : ' (falls schon da)');
   if (p) {
@@ -1228,19 +1264,20 @@ $('#btnPartnerCancel').onclick = () => $('#dlgPartner').close();
 async function afterPartner(p) { await renderPartners(); loadPartnerDays().catch(() => {}); if (p) openPartner(p); else $('#dlgPartner').close(); }
 pForm.addEventListener('submit', async e => {
   e.preventDefault();
-  const btn = pForm.querySelector('[type=submit]'), isNew = !partnerCur; btn.disabled = true; partnerErr('');
+  const btn = pForm.querySelector('[type=submit]'), isNew = !partnerCur, label = btn.textContent; btn.disabled = true; partnerErr('');
+  if (pForm.feedUrl.value.trim()) btn.textContent = 'Lädt …'; // der Server holt gleich den Kalender des Partners, das kann bis zu 15 s dauern
   try {
-    const { partner: p } = await api(isNew ? 'POST' : 'PATCH', '/api/partners' + (isNew ? '' : '/' + partnerCur.id), { name: pForm.name.value, color: pForm.color.value, level: pForm.level.value, feedUrl: pForm.feedUrl.value.trim(), showTitle: pForm.showTitle.checked });
+    const { partner: p } = await api(isNew ? 'POST' : 'PATCH', '/api/partners' + (isNew ? '' : '/' + partnerCur.id), { name: pForm.name.value, color: pForm.color.value, level: pForm.level.value, firm: pForm.firm.value, feedUrl: pForm.feedUrl.value.trim(), showTitle: pForm.showTitle.checked });
     await afterPartner(isNew || p.error ? p : null); // neu: offen lassen, damit man den Link gleich verschicken kann
     if (p.feedUrl && p.error) partnerErr('Gespeichert, aber der Kalender des Partners lässt sich nicht laden: ' + p.error);
-  } catch (err) { partnerErr(err.message); } finally { btn.disabled = false; }
+  } catch (err) { partnerErr(err.message); } finally { btn.disabled = false; btn.textContent = label; }
 });
 async function copyText(btn, text) {
   try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = '✓ Kopiert'; setTimeout(() => { btn.textContent = t; }, 1500); }
   catch { $('#partnerLink').select(); partnerErr('Kopieren geht hier nicht. Bitte den Link markieren und von Hand kopieren.'); }
 }
 $('#btnPartnerCopy').onclick = e => copyText(e.target, partnerLinkOf(partnerCur));
-$('#btnPartnerInvite').onclick = e => copyText(e.target, [`Hallo! Mit diesem Link seht ihr, an welchen Tagen ${brand.name || 'unsere Firma'} belegt ist:`, partnerLinkOf(partnerCur), '',
+$('#btnPartnerInvite').onclick = e => copyText(e.target, [`Hallo! Mit diesem Link seht ihr, an welchen Tagen ${(partnerCur.firm ? [firmOf(partnerCur)] : firms).map(f => f.name).filter(Boolean).join(' und ') || 'unsere Firma'} belegt ist:`, partnerLinkOf(partnerCur), '',
   'In Gewerkplan: ⚙︎ → Partnerfirmen → Partner hinzufügen → Link vom Partner.', 'In Outlook: Kalender hinzufügen → Aus dem Internet abonnieren.', 'In Google Kalender (am PC): Weitere Kalender + → Per URL.', '',
   'Schickt uns bitte auch euren Link, dann sehen wir eure belegten Tage. Bitte gebt den Link nicht weiter.'].join('\n'));
 $('#btnPartnerNewLink').onclick = async () => {
@@ -1498,7 +1535,7 @@ $('#protoList').addEventListener('click', async e => {
 async function buildProtocolPdf(pr) {
   const co = { ...withDefaults({}), ...Object.fromEntries(Object.entries(pr.company || {}).filter(([, v]) => v)) };
   const d = new SimplePdf(), k = d.W / 789, L = 57 * k, R = 732 * k, grey = '#5b6670', green = '#73a04b';
-  { const hd = await getHeaderJpeg(co.color); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
+  { const hd = await getHeaderJpeg(co); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
   d.text(R, 60 * k, co.name, { font: 'F2', size: 9, color: '#2e3329', align: 'right' });
   d.text(R, 80 * k, [co.street, co.city].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
   d.text(R, 98 * k, [co.phone, co.email, co.web].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
@@ -1740,16 +1777,17 @@ function renderTypes() {
   const cnt = id => typeCounts[id] ? `${typeCounts[id]} ${typeCounts[id] === 1 ? 'Termin' : 'Termine'}` : 'keine Termine';
   const row = (t, i, list) => `<div class="type-row${t.deleted ? ' deleted' : ''}" data-tid="${esc(t.id)}">
     <span class="dot" style="--c:${esc(t.color)}"></span>
-    <span class="type-name">${esc(t.name)}<small>${cnt(t.id)}${t.custom ? ' · eigene Art' : ''}</small></span>
+    <span class="type-name">${esc(t.name)}<small>${cnt(t.id)}${t.custom ? '' : ' · Vorschlag'}</small></span>
     <span class="type-actions">${t.deleted ? '<button type="button" data-act="restore">Wiederherstellen</button>' : `
       <button type="button" data-act="up" title="Nach oben" aria-label="Nach oben"${i ? '' : ' disabled'}>▲</button>
       <button type="button" data-act="down" title="Nach unten" aria-label="Nach unten"${i < list.length - 1 ? '' : ' disabled'}>▼</button>
       <button type="button" data-act="edit">Bearbeiten</button>
-      ${t.id === 'besichtigung' ? '' : '<button type="button" data-act="delete" class="danger">Löschen</button>'}`}</span>
+      <button type="button" data-act="delete" class="danger">Löschen</button>`}</span>
   </div>`;
   const gone = ALL_TYPES.filter(t => t.deleted);
-  $('#typeList').innerHTML = TYPES.map(row).join('') +
-    (gone.length ? `<h4 class="type-gone">Gelöschte Terminarten</h4>${gone.map(row).join('')}` : '');
+  $('#typeList').innerHTML = TYPES.map(row).join('') || '<p class="hint">Noch keine Terminart. Leg oben deine erste an. Bis dahin heißen neue Termine „Sonstiges“.</p>';
+  $('#btnTypesClear').hidden = !TYPES.some(t => !t.custom);
+  $('#typeGoneBox').hidden = !gone.length; $('#typeGoneBox summary').textContent = `Gelöschte Terminarten (${gone.length})`; $('#typeGone').innerHTML = gone.map(row).join('');
 }
 function typeErr(msg) { $('#typeError').textContent = msg; $('#typeError').hidden = !msg; }
 function syncTypeForm() {
@@ -1782,7 +1820,13 @@ tf.addEventListener('submit', async e => {
   } catch (err) { typeErr(err.message); }
   finally { btn.disabled = false; }
 });
-$('#typeList').addEventListener('click', async e => {
+$('#btnTypesClear').onclick = async () => {
+  if (!confirm('Alle vorgeschlagenen Terminarten löschen?\n\nDeine eigenen Terminarten und alle Termine bleiben erhalten. Einzelne Vorschläge kannst du später wiederherstellen.')) return;
+  try { await reloadTypes(await api('POST', '/api/types/delete-suggested', {})); typeErr(''); } catch (err) { typeErr(err.message); }
+};
+$('#typeGone').addEventListener('click', e => typeClick(e));
+$('#typeList').addEventListener('click', e => typeClick(e));
+async function typeClick(e) {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const id = b.closest('[data-tid]').dataset.tid, t = typeById(id), act = b.dataset.act;
   if (act === 'edit') return editType(t);
@@ -1790,7 +1834,7 @@ $('#typeList').addEventListener('click', async e => {
   try {
     if (act === 'delete') {
       const r = await api('GET', '/api/types'); const n = (r.counts || {})[id] || 0;
-      if (!confirm(`Terminart „${t.name}“ löschen?\n\n${n ? `Es gibt ${n} ${n === 1 ? 'Termin' : 'Termine'} mit dieser Art. Sie bleiben mit allen Daten erhalten.` : 'Es gibt keine Termine mit dieser Art.'} Für neue Termine ist sie dann nicht mehr wählbar. Du kannst sie später wiederherstellen.`)) return;
+      if (!confirm(`Terminart „${t.name}“ löschen?\n\n${n ? `Es gibt ${n} ${n === 1 ? 'Termin' : 'Termine'} mit dieser Art. Sie bleiben mit allen Daten erhalten.` : 'Es gibt keine Termine mit dieser Art.'} Für neue Termine ist sie dann nicht mehr wählbar. Du kannst sie später wiederherstellen.${id === 'besichtigung' ? '\n\nHinweis: Folgetermine mit übernommenen Kundendaten gibt es nur bei der Besichtigung. Du kannst sie stattdessen auch umbenennen.' : ''}`)) return;
       await reloadTypes(await put({ deleted: true }));
     } else if (act === 'restore') {
       await reloadTypes(await put({ deleted: false }));
@@ -1809,7 +1853,7 @@ $('#typeList').addEventListener('click', async e => {
     }
     typeErr('');
   } catch (err) { typeErr(err.message); }
-});
+}
 $('#btnTypes').onclick = openTypes;
 $('#btnTypesClose').onclick = () => $('#dlgTypes').close();
 async function openUsers() {
@@ -2042,7 +2086,7 @@ function timeGridHtml(columns, list) {
       const h = Math.max(bottom - top - 2, 20);
       return `<button class="tg-ev event-tile ${h < 60 ? 'short' : ''}${resCls(ev)}" data-id="${esc(ev.id)}" style="--c:${t.color};top:${top}px;height:${h}px;left:calc(${lane * w}% + 2px);width:calc(${w}% - 4px)" title="${esc(t.name)} · ${esc(eventTitle(ev))}">
         <span class="tg-time">${esc(ev.start)}–${esc(ev.end)}</span>
-        <span class="tg-title">${isReserved(ev) ? '<span class="res-badge">Reserviert</span> ' : ''}${esc(eventTitle(ev))}</span>
+        <span class="tg-title">${firmTag(ev)}${isReserved(ev) ? '<span class="res-badge">Reserviert</span> ' : ''}${esc(eventTitle(ev))}</span>
         <span class="tg-meta">${esc(t.name)}${c.showPerson ? ' · ' + esc(staff(ev).join(', ')) : staff(ev).length > 1 ? ' · mit ' + esc(staff(ev).filter(n => n !== c.person).join(', ')) : ''}</span>
         ${place ? `<span class="tg-meta">${esc(place)}</span>` : ''}
       </button>`;
@@ -2124,6 +2168,7 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { view =
 $('#btnPrev').onclick = () => move(-1);
 $('#btnNext').onclick = () => move(1);
 $('#btnToday').onclick = () => { cursor = new Date(); cursor.setHours(0, 0, 0, 0); render(); };
+$('#filterFirm').onchange = () => { store.set('firmFilter', $('#filterFirm').value); showBrand(); render(); };
 $('#filterPerson').onchange = render;
 $('#filterType').onchange = render;
 $('#btnAdd').onclick = () => openForm(null);
@@ -2511,8 +2556,9 @@ $('#detailBody').addEventListener('click', e => {
 /* ---------- Angebot als PDF (nur Admins) ---------- */
 const OFFER_INTRO = 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen folgende Leistungen an:';
 const OFFER_CLOSING = 'Alle Preise in Euro. Zahlbar nach Rechnungserhalt ohne Abzug.\nWir freuen uns auf Ihren Auftrag und stehen Ihnen für Fragen gerne zur Verfügung.';
-let company = null, offerEv = null, offerCalc = null, offerSaved = null;
-const getCompany = async () => company || (company = (await api('GET', '/api/company')).company || {});
+let companies = null, offerCo = {}, offerEv = null, offerCalc = null, offerSaved = null;
+// Firmendaten einer Firma; x: Termin oder Rechnung (ohne Angabe die erste Firma)
+const getCompany = async x => { companies = companies || (await api('GET', '/api/firms')).firms; const f = companies.find(c => c.id === x?.firm) || companies[0]; return { ...f.company, firm: f.id }; };
 const plainAccess = (floor, lift) => [floor, lift === 'Ja' ? 'mit Lift' : lift === 'Nein' ? 'ohne Lift' : lift ? 'nur kleiner Lift' : ''].filter(Boolean).join(', ');
 const hrs = v => String(Math.round(v * 100) / 100).replace('.', ',');
 // Geplanter Termin: nach Vereinbarung, ein Tag, von–bis oder mehrere zur Auswahl
@@ -2582,7 +2628,7 @@ function offerDefaults(ev, c, co) {
 const offerItemRow = (x = {}) => `<div class="sub-row offer-row"><input type="text" class="oi-text" placeholder="Leistung" value="${esc(x.text || '')}">
   <span class="unit-wrap oi-price-wrap"><input type="text" inputmode="decimal" class="oi-price" placeholder="0" value="${x.price ? String(x.price).replace('.', ',') : ''}"><span class="unit">€</span></span>
   <button type="button" class="sub-del" aria-label="Entfernen">×</button></div>`;
-const offerPlaces = (ev, c) => [['Beladeadresse', ev.fromAddress || ev.address, plainAccess(ev.fromFloor || ev.floor, ev.fromLift || ev.lift)],
+const offerPlaces = (ev, c) => [[ev.fromAddress ? 'Beladeadresse' : 'Einsatzort', ev.fromAddress || ev.address, plainAccess(ev.fromFloor || ev.floor, ev.fromLift || ev.lift)],
   ['Entladeadresse', ev.toAddress || c.toAddress, plainAccess(ev.toFloor || c.toFloor, ev.toLift || c.toLift)]].filter(x => x[1]);
 function readOffer() {
   const f = $('#formOffer');
@@ -2609,7 +2655,8 @@ async function openOffer() {
   const ev = calcEvent; if (!ev) return;
   offerReturnId = ev.id; offerTargetId = ev.id;
   try {
-    const [r, co, saved] = await Promise.all([getRates(), getCompany(), getOffer(offerTargetId)]);
+    const [r, co, saved] = await Promise.all([getRates(), getCompany(ev), getOffer(offerTargetId)]);
+    offerCo = co;
     offerEv = ev; offerCalc = { ...calcDefaults(ev, r), ...(calcNow() || {}) }; offerSaved = saved;
     const o = saved || offerDefaults(ev, offerCalc, co);
     const f = $('#formOffer');
@@ -2646,11 +2693,11 @@ const tint = (h, part) => `rgb(${hexRgb(h).map(v => Math.round(255 - (255 - v) *
 // Schrift auf der Firmenfarbe: weiß, bei hellen Farben dunkel
 const inkOn = h => { const [r, g, b] = hexRgb(h); return r * 0.299 + g * 0.587 + b * 0.114 > 165 ? '#1b1f24' : '#ffffff'; };
 let headJpeg = null, headKey = '';
-async function getHeaderJpeg(color) {
-  const key = `${color}|${brand.logo}`;
+async function getHeaderJpeg(co) {
+  const color = co.color, firm = firmOf(co), key = `${color}|${firm.id}|${firm.logo}`;
   if (headJpeg && headKey === key) return headJpeg;
   let img = null;
-  if (brand.logo) { img = new Image(); img.src = `/api/logo?v=${brand.logo}`; try { await img.decode(); } catch { throw new Error('Das Logo konnte nicht geladen werden. Bitte nochmal versuchen.'); } }
+  if (firm.logo) { img = new Image(); img.src = logoUrl(firm); try { await img.decode(); } catch { throw new Error('Das Logo konnte nicht geladen werden. Bitte nochmal versuchen.'); } }
   const S = 3, cv = document.createElement('canvas'); cv.width = 789 * S; cv.height = 239 * S;
   const g = cv.getContext('2d'); g.scale(S, S);
   const bg = g.createLinearGradient(0, 0, 789, 239); bg.addColorStop(0, tint(color, 0.07)); bg.addColorStop(1, tint(color, 0.24));
@@ -2688,7 +2735,7 @@ async function buildOfferPdf(o, coRaw, ev, c, tight = false) {
   let y = 0;
   const need = h => { if (y + h > 770) { footer(); d.addPage(); y = 60; } };
   // Briefkopf über die ganze Breite
-  { const hd = await getHeaderJpeg(co.color); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
+  { const hd = await getHeaderJpeg(co); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
   d.text(R, 60 * k, co.name, { font: 'F2', size: 9, color: '#2e3329', align: 'right' });
   d.text(R, 80 * k, [co.street, co.city].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
   d.text(R, 98 * k, [co.phone, co.email, co.web].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
@@ -2750,7 +2797,7 @@ async function buildOfferPdf(o, coRaw, ev, c, tight = false) {
   return { bytes: d.bytes(), pages: d.pages.length };
 }
 async function makeOfferFile(o, ev, c) {
-  const co = await getCompany();
+  const co = await getCompany(ev);
   let pdf = await buildOfferPdf(o, co, ev, c);
   // Passt es knapp nicht auf eine Seite, mit engeren Abständen noch einmal versuchen
   if (pdf.pages > 1) { const t = await buildOfferPdf(o, co, ev, c, true); if (t.pages < pdf.pages) pdf = t; }
@@ -2779,7 +2826,7 @@ async function offerPdfFile() {
   $('#offerError').hidden = true;
   const o = readOffer();
   const fo = $('#formOffer');
-  if (!(await getCompany()).name) throw new Error('Bitte zuerst unter ⚙︎ → Firmendaten den Firmennamen eintragen.');
+  if (!(await getCompany(offerEv)).name) throw new Error('Bitte zuerst unter ⚙︎ → Meine Firmen den Firmennamen eintragen.');
   if (!o.customer) { markField(fo.customer, true); throw new Error('Bitte den Namen des Kunden eintragen.'); }
   if (!addrOk(o.addressLines)) { markField(fo.addressLines, true); throw new Error(ADDR_MSG); }
   if (!(o.net > 0)) throw new Error('Der Preis ist 0 €. Bitte einen Preis oder Einzelpreise eintragen.');
@@ -2793,7 +2840,7 @@ async function offerPdfFile() {
   return makeOfferFile(offerSaved, offerEv, offerCalc);
 }
 $('#btnOfferRefresh').onclick = () => {
-  const d = offerDefaults(offerEv, offerCalc, company || {});
+  const d = offerDefaults(offerEv, offerCalc, offerCo);
   $('#offerItems').innerHTML = d.items.map(offerItemRow).join('');
   $('#formOffer').net.value = String(d.net).replace('.', ',');
   $('#formOffer').pauschal.checked = !!d.pauschal; if (d.pauschal) $('#formOffer').showItems.checked = false;
@@ -2836,17 +2883,30 @@ $('#detailBody').addEventListener('click', e => {
   const p = e.target.closest('#btnOfferPdf'); if (p) parentOfferPdf(p.dataset.parent);
 });
 // Firmendaten
-$('#btnCompany').onclick = async () => {
-  company = null;
+let companyId = null; // null = neue Firma
+async function openCompany(id) {
   let co = {};
-  try { co = await getCompany(); } catch (err) { return alert(err.message); }
-  const f = $('#formCompany');
-  const cd = withDefaults(co);
+  try { companies = null; await getCompany(); if (id) co = companies.find(f => f.id === id)?.company || {}; } catch (err) { return alert(err.message); }
+  companyId = id;
+  const f = $('#formCompany'), cd = withDefaults(co);
   for (const el of f.querySelectorAll('[name]')) el.value = cd[el.name] || '';
   if (!co.intro) f.intro.value = OFFER_INTRO;
   if (!co.closing) f.closing.value = OFFER_CLOSING;
-  $('#companyError').hidden = true;
-  $('#dlgCompany').showModal();
+  $('#companyTitle').textContent = id ? 'Firmendaten' : 'Weitere Firma anlegen';
+  $('#logoLater').hidden = !!id; $('.logo-row').hidden = !id; $('#btnFirmDel').hidden = !id || companies.length < 2;
+  showLogoRow(); logoErr('');
+  if (!$('#dlgCompany').open) $('#dlgCompany').showModal();
+}
+function showLogoRow() {
+  const f = companies?.find(c => c.id === companyId);
+  $('#logoImg').hidden = $('#btnLogoDel').hidden = !f?.logo; $('#logoNone').hidden = !!f?.logo;
+  if (f?.logo) $('#logoImg').src = logoUrl(f);
+}
+// nach jeder Änderung: Firmenliste, Kopfzeile und Vorschau neu laden
+async function firmsChanged() { await renderCompanyPreview(); await loadBrand(); showLogoRow(); renderInvoiceCfg(); }
+$('#btnFirmDel').onclick = async () => {
+  if (!confirm('Diese Firma löschen? Logo und Firmendaten werden entfernt.')) return;
+  try { await api('DELETE', '/api/firms/' + companyId); $('#dlgCompany').close(); await firmsChanged(); } catch (err) { logoErr(err.message); }
 };
 // Logo: im Browser auf höchstens 800 Pixel verkleinert, sofort gespeichert
 const logoErr = m => { $('#companyError').textContent = m; $('#companyError').hidden = !m; };
@@ -2860,19 +2920,23 @@ $('#logoFile').addEventListener('change', async e => {
     const f = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas');
     cv.width = Math.max(1, Math.round(img.naturalWidth * f)); cv.height = Math.max(1, Math.round(img.naturalHeight * f));
     cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-    showBrand(await api('PUT', '/api/logo', await new Promise(ok => cv.toBlob(ok, 'image/png')), true));
+    await api('PUT', `/api/firms/${companyId}/logo`, await new Promise(ok => cv.toBlob(ok, 'image/png')), true); await firmsChanged();
   } catch (err) { logoErr(err.message); }
 });
 $('#btnLogoDel').onclick = async () => {
   if (!confirm('Logo entfernen?')) return;
-  try { showBrand(await api('DELETE', '/api/logo')); } catch (err) { logoErr(err.message); }
+  try { await api('DELETE', `/api/firms/${companyId}/logo`); await firmsChanged(); } catch (err) { logoErr(err.message); }
 };
 $('#btnCompanyCancel').onclick = () => $('#dlgCompany').close();
 $('#formCompany').addEventListener('submit', async e => {
   e.preventDefault();
   const co = {}; for (const el of e.target.querySelectorAll('[name]')) co[el.name] = el.value.trim();
   if (co.iban && !QR.ibanOk(co.iban)) { $('#companyError').textContent = 'Die IBAN stimmt nicht (Prüfziffer falsch). Bitte genau prüfen, an diese IBAN geht das Geld.'; $('#companyError').hidden = false; return; }
-  try { company = (await api('PUT', '/api/company', co)).company; $('#dlgCompany').close(); renderCompanyPreview(); loadBrand(); }
+  try {
+    const isNew = !companyId, f = (await api(isNew ? 'POST' : 'PUT', '/api/firms' + (isNew ? '' : '/' + companyId), co)).firm;
+    await firmsChanged();
+    if (isNew) await openCompany(f.id); else $('#dlgCompany').close(); // neu: offen lassen für das Logo
+  }
   catch (err) { $('#companyError').textContent = 'Speichern hat nicht geklappt: ' + err.message; $('#companyError').hidden = false; }
 });
 
@@ -2912,7 +2976,7 @@ const invState = inv => inv.status === 'entwurf' ? ['entwurf', 'Entwurf'] : inv.
 const invLabel = inv => `${inv.kind === 'storno' ? 'Storno' : 'Rechnung'} ${inv.no || '(Entwurf)'}`;
 const invItem = inv => { const [cls, txt] = invState(inv);
   return `<li><button type="button" class="inv-item" data-inv="${esc(inv.id)}"><span class="inv-main">🧾 <b>${esc(invLabel(inv))}</b>
-    <small>${esc([inv.customer || inv.eventTitle, inv.date ? dAt(inv.date) : ''].filter(Boolean).join(' · '))}</small></span>
+    <small>${esc([multiFirm() ? firmName(firmOf(inv)) : '', inv.customer || inv.eventTitle, inv.date ? dAt(inv.date) : ''].filter(Boolean).join(' · '))}</small></span>
     <span class="inv-right"><b class="amt">${cents(inv.grossC)}</b><span class="inv-tag ${cls}">${txt}</span></span></button></li>`; };
 // Alle Tage eines mehrtägigen Auftrags, damit nichts doppelt verrechnet wird
 const seriesIds = ev => ev.series ? [...new Set([ev.series, ...events.filter(x => x.series === ev.series).map(x => x.id), ev.id])] : [ev.id];
@@ -2940,7 +3004,7 @@ function serviceDateOf(ev) {
 // Vorschlag aus dem Angebot (eigenes oder der Besichtigung), sonst aus der Kalkulation
 async function invoiceDefaults(ev) {
   const t0 = typeById(ev.type);
-  const [r, own, co] = await Promise.all([getRates(), getOffer(ev.id).catch(() => null), getCompany()]);
+  const [r, own, co] = await Promise.all([getRates(), getOffer(ev.id).catch(() => null), getCompany(ev)]);
   const days = seriesIds(ev).map(id => events.find(x => x.id === id)).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
   // Angebot: eigener Tag, dann alle Tage des Auftrags, dann Besichtigung
   let o = own;
@@ -3044,8 +3108,8 @@ function fillInvoice(inv, co) {
 }
 async function openInvoice(inv, ev, returnId) {
   try {
-    const co = await getCompany();
-    invEv = ev || events.find(x => x.id === inv?.eventId) || null; invReturn = returnId || null;
+    invEv = ev || events.find(x => x.id === inv?.eventId) || null;
+    const co = await getCompany(inv?.id ? inv : invEv); invReturn = returnId || null;
     if (!inv) inv = await invoiceDefaults(invEv);
     else if (!inv.no && invEv) { // gespeicherter Entwurf: Adressvorschläge neu, Eingaben bleiben
       const d = await invoiceDefaults(invEv);
@@ -3085,7 +3149,7 @@ async function buildInvoicePdf(inv, coRaw) {
   };
   let y = 0, more = false;
   const need = h => { if (y + h > 770) { more = true; footer(); d.addPage(); y = 60; d.text(L, 40, `${invLabel(inv)} · Fortsetzung`, { size: 9, color: grey }); } };
-  { const hd = await getHeaderJpeg(co.color); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
+  { const hd = await getHeaderJpeg(co); d.image(hd.bytes, hd.w, hd.h, 0, 0, d.W, 239 * k); }
   d.text(R, 60 * k, co.name, { font: 'F2', size: 9, color: '#2e3329', align: 'right' });
   d.text(R, 80 * k, [co.street, co.city].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
   d.text(R, 98 * k, [co.phone, co.email, co.web].filter(Boolean).join(' · '), { size: 8, color: '#6b7264', align: 'right' });
@@ -3174,7 +3238,7 @@ const invFileName = inv => `${inv.kind === 'storno' ? 'Storno' : 'Rechnung'} ${i
 // Ausgestellt: PDF vom Server; fehlt es (z. B. Verbindung weg), jetzt erzeugen und einmalig ablegen
 async function invoicePdfFile(inv) {
   if (!inv.pdf) {
-    const bytes = await buildInvoicePdf(inv, inv.company || {});
+    const bytes = await buildInvoicePdf(inv, { firm: inv.firm, ...(inv.company || {}) });
     try { invCur = (await api('PUT', `/api/invoices/${encodeURIComponent(inv.id)}/pdf`, new Blob([bytes], { type: 'application/pdf' }), true)).invoice; }
     catch (err) { if (err.status !== 409) throw new Error('PDF konnte nicht am Server gespeichert werden: ' + err.message); }
     if (!invCur?.pdf) return new File([bytes], invFileName(inv), { type: 'application/pdf' });
@@ -3200,7 +3264,7 @@ const invBack = () => { $('#dlgInvoice').close(); if (invReturn === 'list') open
 $('#btnInvClose').onclick = invBack;
 $('#btnInvSave').onclick = async () => { try { await saveInvDraft(); invBack(); } catch (err) { invFail(err); } };
 $('#btnInvPreview').onclick = async () => {
-  try { const v = readInvoice(); await deliverPdf(new File([await buildInvoicePdf({ ...v, ...invTotals(v) }, await getCompany())], 'Rechnung Entwurf.pdf', { type: 'application/pdf' }), false); }
+  try { const v = readInvoice(); await deliverPdf(new File([await buildInvoicePdf({ ...v, ...invTotals(v) }, await getCompany(invCur?.id ? invCur : invEv))], 'Rechnung Entwurf.pdf', { type: 'application/pdf' }), false); }
   catch (err) { invFail(err); }
 };
 $('#btnInvDelete').onclick = async () => {
@@ -3217,7 +3281,7 @@ $('#btnInvIssue').onclick = async () => {
   try {
     const draft = await saveInvDraft();
     const inv = (await invApi('POST', draft.id, '/issue')).invoice;
-    fillInvoice(inv, await getCompany());
+    fillInvoice(inv, await getCompany(invCur?.id ? invCur : invEv));
     await deliverPdf(await invoicePdfFile(inv), matchMedia('(pointer: coarse)').matches);
   } catch (err) { invFail(err); }
 };
@@ -3225,18 +3289,18 @@ $('#btnInvPdf').onclick = async () => {
   try { await deliverPdf(await invoicePdfFile(invCur), matchMedia('(pointer: coarse)').matches); } catch (err) { invFail(err); }
 };
 $('#btnInvPaid').onclick = async () => {
-  try { fillInvoice((await invApi('POST', invCur.id, '/paid', { paid: !invCur.paidAt })).invoice, await getCompany()); } catch (err) { invFail(err); }
+  try { fillInvoice((await invApi('POST', invCur.id, '/paid', { paid: !invCur.paidAt })).invoice, await getCompany(invCur?.id ? invCur : invEv)); } catch (err) { invFail(err); }
 };
 $('#btnInvStorno').onclick = async () => {
   if (!confirm(`${invLabel(invCur)} über ${cents(invCur.grossC)} stornieren?\n\nDie App stellt dafür eine Stornorechnung mit eigener Nummer aus. Das kann nicht rückgängig gemacht werden.`)) return;
   try {
     const st = (await invApi('POST', invCur.id, '/storno')).invoice;
-    fillInvoice(st, await getCompany());
+    fillInvoice(st, await getCompany(invCur?.id ? invCur : invEv));
     await deliverPdf(await invoicePdfFile(st), matchMedia('(pointer: coarse)').matches);
   } catch (err) { invFail(err); }
 };
 for (const id of ['#btnInvSave', '#btnInvPreview', '#btnInvDelete', '#btnInvIssue', '#btnInvPdf', '#btnInvPaid', '#btnInvStorno']) { const b = $(id), fn = b.onclick; b.onclick = invLock(fn); }
-$('#btnInvCompany').onclick = () => { $('#dlgInvoice').close(); $('#btnCompany').click(); };
+$('#btnInvCompany').onclick = () => { $('#dlgInvoice').close(); renderCompanyPreview(); openCompany(firmOf(invCur?.id ? invCur : invEv).id); };
 $('#detailBody').addEventListener('click', async e => {
   const ev = events.find(x => x.id === detailId); if (!ev) return;
   if (e.target.closest('#btnInvNew')) {
@@ -3269,11 +3333,13 @@ $('#invList').addEventListener('click', async e => {
 async function renderInvoiceCfg() {
   const box = $('#invoiceCfgBox'); box.hidden = me?.role !== 'admin'; if (box.hidden) return;
   try {
-    const r = await api('GET', '/api/invoice-settings'); $('#invoiceNext').value = r.next;
+    fillFirmSelect($('#invoiceFirm')); $('#invoiceFirmWrap').hidden = !multiFirm();
+    const r = await api('GET', '/api/invoice-settings?firm=' + $('#invoiceFirm').value); $('#invoiceNext').value = r.next;
   } catch {}
 }
+$('#invoiceFirm').onchange = () => { $('#invoiceNextInfo').textContent = 'Jede Firma hat ihre eigene fortlaufende Nummer.'; renderInvoiceCfg(); };
 $('#btnInvoiceNext').onclick = async () => {
-  try { const r = await api('PUT', '/api/invoice-settings', { next: $('#invoiceNext').value.trim() }); $('#invoiceNext').value = r.next; $('#invoiceNextInfo').textContent = `Gespeichert. Die nächste Rechnung bekommt die Nummer ${r.next}.`; }
+  try { const r = await api('PUT', '/api/invoice-settings?firm=' + $('#invoiceFirm').value, { next: $('#invoiceNext').value.trim() }); $('#invoiceNext').value = r.next; $('#invoiceNextInfo').textContent = `Gespeichert. Die nächste Rechnung bekommt die Nummer ${r.next}.`; }
   catch (err) { $('#invoiceNextInfo').textContent = err.message; }
 };
 
@@ -3283,7 +3349,8 @@ async function openStats(year) {
   if (me?.role !== 'admin') return;
   const y = year || +$('#statsYear').value || new Date().getFullYear();
   let st;
-  try { st = await api('GET', '/api/stats?year=' + y); } catch (err) { alert(err.message); return; }
+  fillFirmSelect($('#statsFirm'), 'Alle Firmen'); $('#statsFirm').hidden = !multiFirm();
+  try { st = await api('GET', `/api/stats?year=${y}&firm=${$('#statsFirm').value}`); } catch (err) { alert(err.message); return; }
   $('#statsYear').innerHTML = st.years.map(n => `<option value="${n}"${n === st.year ? ' selected' : ''}>${n}</option>`).join('');
   const netY = st.months.reduce((a, x) => a + x.netC, 0), grossY = st.months.reduce((a, x) => a + x.grossC, 0);
   const openSum = st.open.reduce((a, x) => a + x.grossC, 0), over = st.open.filter(x => x.overdue), overSum = over.reduce((a, x) => a + x.grossC, 0);
@@ -3299,7 +3366,7 @@ async function openStats(year) {
     <span class="st-track"><span class="st-bar" style="width:${t.count / tmax * 100}%"></span><span class="st-bar res" style="width:${t.reserved / tmax * 100}%"></span></span>
     <b class="st-num">${t.count}</b>${t.reserved ? `<small class="st-res">+${t.reserved} reserviert</small>` : '<small class="st-res"></small>'}</div>`).join('') || '<p class="hint">Keine Termine in diesem Jahr.</p>';
   const openRows = st.open.map(x => `<li><button type="button" class="inv-item" data-stats-inv="${esc(x.id)}"><span class="inv-main">🧾 <b>Rechnung ${esc(x.no || '')}</b>
-    <small>${esc([x.customer, 'vom ' + dAt(x.date), 'fällig ' + (x.due === x.date ? 'sofort' : dAt(x.due))].filter(Boolean).join(' · '))}</small></span>
+    <small>${esc([multiFirm() ? firmName(firmOf(x)) : '', x.customer, 'vom ' + dAt(x.date), 'fällig ' + (x.due === x.date ? 'sofort' : dAt(x.due))].filter(Boolean).join(' · '))}</small></span>
     <span class="inv-right"><b class="amt">${cents(x.grossC)}</b><span class="inv-tag ${x.overdue ? 'storno' : 'offen'}">${x.overdue ? '⚠ Überfällig' : 'Offen'}</span></span></button></li>`).join('');
   $('#statsBody').innerHTML = `
     <div class="st-tiles">
@@ -3322,6 +3389,7 @@ async function openStats(year) {
 $('#btnStatsSide').onclick = () => openStats(new Date().getFullYear());
 $('#btnStats').onclick = () => openStats(new Date().getFullYear());
 $('#statsYear').onchange = () => openStats(+$('#statsYear').value);
+$('#statsFirm').onchange = () => openStats();
 $('#btnStatsClose').onclick = () => $('#dlgStats').close();
 $('#statsBody').addEventListener('click', async e => {
   const b = e.target.closest('[data-stats-inv]'); if (!b) return;

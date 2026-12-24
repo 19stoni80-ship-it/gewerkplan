@@ -78,7 +78,7 @@ test.after(() => { procs.forEach(p => p.kill()); dirs.forEach(d => fs.rmSync(d, 
 test('zwei Firmen verbunden: beide Richtungen, nichts Geheimes, sperren und erneuern', async () => {
   const a = await start(0), b = await start(1);
   const day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
-  assert.equal((await a('PUT', '/api/company', { name: 'Firma A' })).status, 200);
+  assert.equal((await a('PUT', '/api/firms/f1', { name: 'Firma A' })).status, 200);
   assert.equal((await a('PUT', '/api/events/e1', ev({ date: day }))).status, 200);
   assert.equal((await b('PUT', '/api/events/e2', ev({ date: day, type: 'transport', address: 'Weg 1', start: '13:00', end: '17:00' }))).status, 200);
   const pa = (await a('POST', '/api/partners', { name: 'Firma B', color: '#0f766e' })).data.partner, link = p => `/api/partner-feed/${p.token}.ics`;

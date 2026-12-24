@@ -17,7 +17,6 @@ const VIDEO_DIR = path.join(DATA, 'videos');
 const FILE_DIR = path.join(DATA, 'files');
 const INVOICE_DIR = path.join(DATA, 'invoices');
 const PROTO_DIR = path.join(DATA, 'protocols'); // Unterschriften der Übergabeprotokolle
-const LOGO_FILE = path.join(DATA, 'logo'); // Firmenlogo, Bildart steht in db.logo
 const SESSION_DAYS = 60;
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
 fs.mkdirSync(FILE_DIR, { recursive: true });
@@ -26,7 +25,7 @@ fs.mkdirSync(INVOICE_DIR, { recursive: true });
 fs.mkdirSync(PROTO_DIR, { recursive: true });
 
 /* ---------- Speicher ---------- */
-let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, company: {}, logo: null, partners: {}, offers: {}, offerSeq: {}, videos: {}, retention: { live: false }, invoices: {}, invoiceCfg: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
+let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, partners: {}, offers: {}, videos: {}, retention: { live: false }, invoices: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
 if (fs.existsSync(DB_FILE)) {
   // kaputte Datei (z. B. Stromausfall): letzte gute Fassung nehmen, statt nicht mehr zu starten
   let data;
@@ -34,6 +33,17 @@ if (fs.existsSync(DB_FILE)) {
   catch (err) { console.error('db.json ist beschädigt, nehme db.json.bak:', err.message); data = JSON.parse(fs.readFileSync(DB_FILE + '.bak', 'utf8')); fs.renameSync(DB_FILE, DB_FILE + '.kaputt-' + Date.now()); } // weggeräumt, damit das nächste Speichern die gute .bak nicht überschreibt
   db = { ...db, ...data };
 }
+/* ---------- Firmen: eine Instanz kann mehrere Firmen desselben Inhabers führen ----------
+   Je Firma eigene Firmendaten, eigenes Logo und eigene Nummern für Angebote und Rechnungen. Kalender, Mitarbeiter und Kunden sind gemeinsam. */
+if (!db.firms?.items || !Object.keys(db.firms.items).length) { // ältere Daten: die bisherige Firma wird die erste
+  db.firms = { seq: 1, items: { f1: { id: 'f1', company: db.company || {}, logo: db.logo || null, invoiceCfg: db.invoiceCfg || {}, offerSeq: db.offerSeq || {}, created: Date.now() } } };
+  for (const k of ['company', 'logo', 'invoiceCfg', 'offerSeq']) delete db[k];
+}
+const MAX_FIRMS = 5;
+const firmList = () => Object.values(db.firms.items).sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+const hasFirm = id => typeof id === 'string' && Object.hasOwn(db.firms.items, id);
+const firmOf = x => hasFirm(x?.firm) ? db.firms.items[x.firm] : firmList()[0]; // ohne Angabe: erste Firma
+const logoFile = id => path.join(DATA, id === 'f1' ? 'logo' : 'logo-' + id);
 let saveTimer = null;
 // Schreiben: erst ganz in eine neue Datei (auf die Platte gezwungen), die vorige bleibt als .bak, dann umbenennen
 function writeDb() {
@@ -149,6 +159,7 @@ function cleanEvent(id, ev, user, old) {
   out.files = filesOf(id).length;
   out.videos = videosOf(id).length;
   if (old?.noOrder) out.noOrder = old.noOrder; else delete out.noOrder; // setzt nur der Server
+  out.firm = hasFirm(out.firm) ? out.firm : firmOf(old).id;
   out.created = old?.created || out.created || now();
   out.createdBy = old?.createdBy || user.name;
   out.updated = now();
@@ -178,13 +189,15 @@ async function handle(req, res) {
   // Schutz gegen fremde Seiten: Schreibzugriffe nur mit eigenem Header
   if (m !== 'GET' && req.headers['x-gewerkplan'] !== '1') return send(res, 403, { error: 'verboten' });
 
+  let r;
   if (p === '/api/status' && m === 'GET') return send(res, 200, { setupNeeded: !db.users.length });
 
   // Name, Farbe und Logo der Firma: ohne Anmeldung, weil die Anmeldeseite sie zeigt
   if (p === '/api/brand' && m === 'GET') return send(res, 200, brand());
-  if (p === '/api/logo' && m === 'GET') {
-    if (!db.logo || !fs.existsSync(LOGO_FILE)) fail(404, 'Kein Logo');
-    return send(res, 200, fs.readFileSync(LOGO_FILE), { 'Content-Type': db.logo.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' });
+  if ((r = p.match(/^\/api\/logo\/(f\d{1,6})$/)) && m === 'GET') {
+    const f = hasFirm(r[1]) && db.firms.items[r[1]];
+    if (!f?.logo || !fs.existsSync(logoFile(f.id))) fail(404, 'Kein Logo');
+    return send(res, 200, fs.readFileSync(logoFile(f.id)), { 'Content-Type': f.logo.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' });
   }
 
   // Kalender-Link für einen Partner: der geheime Teil im Link ist der Zugang
@@ -193,8 +206,8 @@ async function handle(req, res) {
     const pt = Object.values(db.partners).find(x => x.token === fr[1]);
     if (!pt || pt.level === 'off') fail(404, 'Dieser Link gilt nicht mehr');
     if (!pt.seen || now() - pt.seen > 3600e3) { pt.seen = now(); save(); }
-    const today = viennaDay(), days = partner.shareDays(Object.values(db.events), pt.level, TYPE_LABEL, partner.addDays(today, -31), partner.addDays(today, 400));
-    return send(res, 200, Buffer.from(partner.toIcs(days, companyNow().name, pt.id)), { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="belegt.ics"', 'X-Robots-Tag': 'noindex' });
+    const today = viennaDay(), days = partner.shareDays(Object.values(db.events).filter(e => !pt.firm || firmOf(e).id === pt.firm), pt.level, TYPE_LABEL, partner.addDays(today, -31), partner.addDays(today, 400));
+    return send(res, 200, Buffer.from(partner.toIcs(days, (pt.firm ? [firmOf(pt)] : firmList()).map(f => f.company.name).filter(Boolean).join(' / '), pt.id)), { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="belegt.ics"', 'X-Robots-Tag': 'noindex' });
   }
 
   if (p === '/api/setup' && m === 'POST') {
@@ -256,7 +269,6 @@ async function handle(req, res) {
     db.users.push(u); save();
     return send(res, 200, { user: publicUser(u, true) });
   }
-  let r;
   if ((r = p.match(/^\/api\/users\/([\w-]+)$/)) && m === 'PATCH') {
     if (!isAdmin) fail(403, 'Nur für Admins');
     const u = db.users.find(x => x.id === r[1]); if (!u) fail(404, 'Unbekannt');
@@ -296,20 +308,21 @@ async function handle(req, res) {
      Gezählt werden nur ausgestellte Belege; eine Stornorechnung hat negative Beträge und hebt die Rechnung auf. */
   if (p === '/api/stats' && m === 'GET') {
     if (!isAdmin) fail(403, 'Nur für Admins');
+    const only = hasFirm(url.searchParams.get('firm')) ? url.searchParams.get('firm') : '', mine = x => !only || firmOf(x).id === only;
     const today = viennaDay(), thisYear = +today.slice(0, 4);
     const y = /^\d{4}$/.test(url.searchParams.get('year') || '') ? +url.searchParams.get('year') : thisYear;
-    const issued = Object.values(db.invoices || {}).filter(x => x && x.status !== 'entwurf' && /^\d{4}-\d{2}-\d{2}$/.test(x.date || ''));
+    const issued = Object.values(db.invoices || {}).filter(x => x && mine(x) && x.status !== 'entwurf' && /^\d{4}-\d{2}-\d{2}$/.test(x.date || ''));
     const months = Array.from({ length: 12 }, () => ({ netC: 0, grossC: 0, count: 0 }));
     for (const x of issued) if (+x.date.slice(0, 4) === y) { const mo = months[+x.date.slice(5, 7) - 1]; mo.netC += x.netC || 0; mo.grossC += x.grossC || 0; mo.count++; }
     const addDays = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
     const open = issued.filter(x => x.kind === 'rechnung' && !x.paidAt && !x.cancelledBy).map(x => {
       const due = addDays(x.date, Number(x.payDays) || 0);
-      return { id: x.id, no: x.no, date: x.date, due, overdue: due < today, grossC: x.grossC || 0, customer: x.customer || x.eventTitle || '' };
+      return { id: x.id, no: x.no, date: x.date, due, overdue: due < today, grossC: x.grossC || 0, firm: firmOf(x).id, customer: x.customer || x.eventTitle || '' };
     }).sort((a, b) => a.due.localeCompare(b.due));
     // Aufträge: mehrtägige Termine zählen einmal (wie bei Rechnungen: series oder eigene id), gezählt im Jahr des ersten Tags
     const groups = new Map();
     for (const ev of Object.values(db.events)) {
-      if (!ev || typeof ev.date !== 'string') continue;
+      if (!ev || typeof ev.date !== 'string' || !mine(ev)) continue;
       const key = ev.series || ev.id; (groups.get(key) || groups.set(key, []).get(key)).push(ev);
     }
     const orders = [...groups].map(([key, evs]) => {
@@ -364,7 +377,7 @@ async function handle(req, res) {
         complete: b.complete === true, noDamage: b.noDamage === true, damages: str(b.damages, 2000), remarks: str(b.remarks, 2000), customerName,
         signedAt: now(), by: me.name, team: Array.isArray(ev.people) ? ev.people.slice(0, 20) : [],
         event: { type: ev.type, date: ev.date, start: ev.start, end: ev.end, customer: ev.customer || '', address: ev.address || '', fromAddress: ev.fromAddress || '', toAddress: ev.toAddress || '' },
-        company: pick(companyNow(), ['name', 'street', 'city', 'phone', 'email', 'web', 'color']),
+        company: pick(companyNow(ev), ['name', 'street', 'city', 'phone', 'email', 'web', 'color', 'firm']),
       };
       // Arbeitszeit von–bis und Anzahl Mitarbeiter, vom Team eingetragen und vom Kunden mit unterschrieben
       const hm = v => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '';
@@ -448,6 +461,7 @@ async function handle(req, res) {
       }
       if (!canSee(ev, me)) fail(403, 'Du kannst nur Termine speichern, bei denen du selbst eingeteilt bist.');
       const before = db.events[id] ? { ...db.events[id] } : null;
+      setEventFirm(ev, db.events[id], isAdmin);
       linkCustomer(ev, db.events[id]);
       for (const t of Object.values(db.times?.[id] || {})) Object.assign(t, { date: ev.date, type: ev.type, customer: ev.customer || '' });
       db.events[id] = ev; save();
@@ -465,7 +479,7 @@ async function handle(req, res) {
       delete db.calcs[id]; delete db.offers[id];
       // Reservierter Folgetermin gelöscht und kein anderer da: Fotos und Videos der Besichtigung löschen
       const visit = db.events[ev0?.fromVisit];
-      if (db.retention.live && ORDER_TYPES.includes(ev0?.type) && visit && visit.type === 'besichtigung' && !followUps(visit.id).length) {
+      if (db.retention.live && isOrder(ev0?.type) && visit && visit.type === 'besichtigung' && !followUps(visit.id).length) {
         const n = deleteMediaOf(visit.id); console.log(`Folgetermin gelöscht: ${n.photos} Fotos und ${n.videos} Videos der Besichtigung gelöscht`);
       }
       save();
@@ -645,22 +659,48 @@ async function handle(req, res) {
   }
 
   /* Angebote und Firmendaten: nur Admins */
-  if (p === '/api/logo' && (m === 'PUT' || m === 'DELETE')) {
+  if (p === '/api/firms' || p.startsWith('/api/firms/')) {
     if (!isAdmin) fail(403, 'Nur für Admins');
-    if (m === 'DELETE') { fs.rmSync(LOGO_FILE, { force: true }); db.logo = null; save(); return send(res, 200, brand()); }
-    const b = await readBody(req, 2 * 1024 * 1024), type = imageType(b);
-    if (!type) fail(400, 'Das Logo muss ein PNG- oder JPG-Bild sein.');
-    fs.writeFileSync(LOGO_FILE + '.tmp', b); fs.renameSync(LOGO_FILE + '.tmp', LOGO_FILE);
-    db.logo = { type, v: now() }; save();
-    return send(res, 200, brand());
-  }
-  if (p === '/api/company') {
-    if (!isAdmin) fail(403, 'Nur für Admins');
-    if (m === 'GET') return send(res, 200, { company: db.company });
-    if (m === 'PUT') {
-      const c = cleanTexts(await readJson(req), COMPANY_KEYS);
+    const view = f => ({ id: f.id, logo: f.logo ? f.logo.v : null, company: f.company });
+    const clean = (b, old) => {
+      const c = cleanTexts(b, COMPANY_KEYS);
+      c.name = String(c.name || '').trim(); c.short = String(c.short || '').trim().slice(0, 4);
+      if (!c.name) fail(400, 'Bitte den Firmennamen eintragen.');
       if (c.color && !/^#[0-9a-f]{6}$/i.test(c.color)) fail(400, 'Bitte eine Farbe wählen.');
-      db.company = c; save(); return send(res, 200, { company: db.company }); }
+      if (firmList().some(f => f !== old && nameKey(f.company.name) === nameKey(c.name))) fail(409, 'Diese Firma gibt es schon.');
+      return c;
+    };
+    if (p === '/api/firms' && m === 'GET') return send(res, 200, { firms: firmList().map(view) });
+    if (p === '/api/firms' && m === 'POST') {
+      const c = clean(await readJson(req), null);
+      if (firmList().length >= MAX_FIRMS) fail(400, `Mehr als ${MAX_FIRMS} Firmen sind nicht möglich.`);
+      const id = 'f' + (++db.firms.seq);
+      db.firms.items[id] = { id, company: c, logo: null, invoiceCfg: {}, offerSeq: {}, created: now() }; saveNow();
+      return send(res, 201, { firm: view(db.firms.items[id]) });
+    }
+    r = p.match(/^\/api\/firms\/(f\d{1,6})(\/logo)?$/);
+    const f = r && hasFirm(r[1]) ? db.firms.items[r[1]] : null; if (!f) fail(404, 'Firma nicht gefunden');
+    if (!r[2] && m === 'PUT') { f.company = clean(await readJson(req), f); saveNow(); return send(res, 200, { firm: view(f) }); }
+    if (!r[2] && m === 'DELETE') {
+      if (firmList().length < 2) fail(400, 'Eine Firma muss bleiben.');
+      const n = Object.values(db.events).filter(e => firmOf(e) === f).length, docs = Object.values(db.invoices).some(x => firmOf(x) === f);
+      if (docs) fail(409, 'Zu dieser Firma gibt es Rechnungen. Sie kann deshalb nicht gelöscht werden.');
+      if (n) fail(409, `Zu dieser Firma ${n === 1 ? 'gibt es noch einen Termin' : `gibt es noch ${n} Termine`}. Bitte zuerst der anderen Firma zuordnen oder löschen.`);
+      if (Object.values(db.partners).some(x => x.firm === f.id)) fail(409, 'Diese Firma ist noch bei einem Partner eingetragen. Bitte dort zuerst ändern.');
+      // Rechnungen und Termine ohne Angabe gehören zur ersten Firma: Zuordnung festschreiben, bevor sich die erste ändert
+      const first = firmList()[0]; for (const x of [...Object.values(db.events), ...Object.values(db.invoices)]) if (!hasFirm(x.firm)) x.firm = first.id;
+      delete db.firms.items[f.id]; fs.rmSync(logoFile(f.id), { force: true }); saveNow();
+      return send(res, 200, {});
+    }
+    if (r[2] && m === 'DELETE') { f.logo = null; fs.rmSync(logoFile(f.id), { force: true }); save(); return send(res, 200, { firm: view(f) }); }
+    if (r[2] && m === 'PUT') {
+      const b = await readBody(req, 2 * 1024 * 1024), type = imageType(b);
+      if (!type) fail(400, 'Das Logo muss ein PNG- oder JPG-Bild sein.');
+      fs.writeFileSync(logoFile(f.id) + '.tmp', b); fs.renameSync(logoFile(f.id) + '.tmp', logoFile(f.id));
+      f.logo = { type, v: now() }; save();
+      return send(res, 200, { firm: view(f) });
+    }
+    fail(404, 'nicht gefunden');
   }
   if ((r = p.match(/^\/api\/events\/([\w-]{1,80})\/offer$/))) {
     if (!isAdmin) fail(403, 'Nur für Admins');
@@ -679,8 +719,9 @@ async function handle(req, res) {
       if (old?.no) o.no = old.no;
       else { // fortlaufende Nummer pro Jahr, z. B. 2026-0007
         const y = +viennaDay().slice(0, 4); // Jahreswechsel nach Wiener Zeit, nicht nach der Server-Uhr
-        db.offerSeq[y] = (db.offerSeq[y] || 0) + 1;
-        o.no = `${y}-${String(db.offerSeq[y]).padStart(4, '0')}`;
+        const seq = firmOf(ev).offerSeq;
+        seq[y] = (seq[y] || 0) + 1;
+        o.no = `${y}-${String(seq[y]).padStart(4, '0')}`;
       }
       o.created = old?.created || now(); o.updated = now(); o.by = me.name;
       db.offers[eventId] = o; save();
@@ -831,6 +872,11 @@ async function handle(req, res) {
       cfg.items[id] = item; save();
       return send(res, 201, { id, ...out() });
     }
+    // alle Vorschläge auf einmal löschen; sie bleiben wiederherstellbar
+    if (p === '/api/types/delete-suggested' && m === 'POST') {
+      for (const k of Object.keys(BUILTIN_TYPES)) cfg.items[k] = { ...(ownItem(cfg, k) || {}), deleted: true };
+      save(); return send(res, 200, out());
+    }
     const id = decodeURIComponent(p.slice('/api/types/'.length));
     if (m === 'PUT' && /^[\w-]{1,40}$/.test(id)) {
       if (!isBuiltin(id) && !ownItem(cfg, id)?.custom) fail(404, 'Terminart nicht gefunden');
@@ -839,11 +885,6 @@ async function handle(req, res) {
       // eingebaute Art: Name nur speichern, wenn er wirklich vom eingebauten abweicht
       if (isBuiltin(id) && next.name === BUILTIN_TYPES[id]) delete next.name;
       if (!next.invoiceName) delete next.invoiceName;
-      if (patch.deleted === true) {
-        if (id === 'besichtigung') fail(400, 'Die Besichtigung kann nicht gelöscht werden, weil Folgetermine und das Löschen der Fotos darauf aufbauen.');
-        const active = [...Object.keys(BUILTIN_TYPES), ...Object.keys(cfg.items).filter(k => cfg.items[k].custom)].filter(k => k !== id && !ownItem(cfg, k)?.deleted);
-        if (!active.length) fail(400, 'Mindestens eine Terminart muss bleiben.');
-      }
       if (!next.deleted) {
         const name = (next.name || (isBuiltin(id) ? BUILTIN_TYPES[id] : '')).toLowerCase();
         const nameOf = k => ownItem(cfg, k)?.name || (isBuiltin(k) ? BUILTIN_TYPES[k] : '');
@@ -860,7 +901,8 @@ async function handle(req, res) {
   if (p === '/api/invoices' || p === '/api/invoice-settings' || p.startsWith('/api/invoices/') || /^\/api\/events\/[\w-]{1,80}\/invoices$/.test(p)) {
     if (!isAdmin) fail(403, 'Nur für Admins');
     if (p === '/api/invoice-settings') {
-      const cfgOut = () => ({ next: nextInvoiceNo(false), used: Object.values(db.invoices).filter(x => x.no).length });
+      const f = firmOf({ firm: url.searchParams.get('firm') }), ofFirm = Object.values(db.invoices).filter(x => firmOf(x) === f);
+      const cfgOut = () => ({ next: nextInvoiceNo(f, false), used: ofFirm.filter(x => x.no).length });
       if (m === 'GET') return send(res, 200, cfgOut());
       if (m === 'PUT') {
         // nächste Rechnungsnummer
@@ -868,8 +910,8 @@ async function handle(req, res) {
         if (b.next !== undefined) {
           const next = String(b.next || '').trim();
           if (!/^[A-Za-z0-9 ./_-]{0,24}\d{1,8}$/.test(next)) fail(400, 'Die Nummer muss mit einer Zahl enden, z. B. 2026-0042');
-          if (Object.values(db.invoices).some(x => x.no === next)) fail(409, `Die Nummer ${next} wurde schon verwendet`);
-          db.invoiceCfg.next = next;
+          if (ofFirm.some(x => x.no === next)) fail(409, `Die Nummer ${next} wurde schon verwendet`);
+          f.invoiceCfg.next = next;
         }
         save();
         return send(res, 200, cfgOut());
@@ -886,7 +928,7 @@ async function handle(req, res) {
         const body = cleanInvoice(await readJson(req)); // erst lesen, dann prüfen und anlegen (ohne Pause dazwischen)
         if (ev.series) checkOneInvoice(orderId);
         const id = newId();
-        db.invoices[id] = { id, eventId: rootId, orderId, status: 'entwurf', kind: 'rechnung', ...body,
+        db.invoices[id] = { id, firm: firmOf(ev).id, eventId: rootId, orderId, status: 'entwurf', kind: 'rechnung', ...body,
           eventTitle: String(ev.customer || ev.title || '').slice(0, 200), eventDate: ev.date, created: now(), by: me.name };
         save(); return send(res, 200, { invoice: db.invoices[id] });
       }
@@ -912,8 +954,8 @@ async function handle(req, res) {
         if (!addrOk(inv.addressLines)) fail(400, ADDR_MSG);
         if (!inv.serviceDate) fail(400, 'Bitte das Leistungsdatum eintragen.');
         if (inv.taxRate === 0 && !inv.note) fail(400, 'Bei 0 % Umsatzsteuer muss im Hinweis der Grund stehen.');
-        const co = companyNow();
-        if (!co.name || !co.street || !co.city || !co.uid) fail(400, 'Bitte zuerst unter ⚙︎ → Firmendaten Name, Anschrift und UID-Nummer eintragen.');
+        const co = companyNow(inv);
+        if (!co.name || !co.street || !co.city || !co.uid) fail(400, 'Bitte zuerst unter ⚙︎ → Meine Firmen Name, Anschrift und UID-Nummer eintragen.');
         issueInvoice(inv, me); saveNow();
         return send(res, 200, { invoice: inv });
       }
@@ -992,12 +1034,12 @@ async function handle(req, res) {
   }
   return send(res, 404, { error: 'nicht gefunden' });
 }
-const COMPANY_KEYS = ['name', 'street', 'city', 'phone', 'email', 'web', 'uid', 'fn', 'bank', 'iban', 'bic', 'intro', 'closing', 'validDays', 'color'];
+const COMPANY_KEYS = ['name', 'street', 'city', 'phone', 'email', 'web', 'uid', 'fn', 'bank', 'iban', 'bic', 'intro', 'closing', 'validDays', 'color', 'short'];
 const OFFER_KEYS = ['date', 'subject', 'salutation', 'customer', 'addressLines', 'intro', 'closing', 'jobDate', 'jobMode', 'jobFrom', 'jobTo', 'jobDates', 'jobTime', 'places'];
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o && k in o).map(k => [k, o[k]]));
 // Nur bekannte Felder, nur Text, begrenzte Länge
 const imageType = b => b.length > 8 && b.readUInt32BE(0) === 0x89504e47 ? 'image/png' : b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg' : null;
-const brand = () => ({ name: db.company?.name || '', color: db.company?.color || '', logo: db.logo ? db.logo.v : null });
+const brand = () => ({ firms: firmList().map(f => ({ id: f.id, name: f.company.name || '', short: f.company.short || '', color: f.company.color || '', logo: f.logo ? f.logo.v : null })) });
 /* ---------- Partnerfirmen ---------- */
 function partnerPatch(b, old) {
   const out = {};
@@ -1008,6 +1050,7 @@ function partnerPatch(b, old) {
   }
   if (!old || 'color' in b) { out.color = String(b.color ?? '').toLowerCase(); if (!/^#[0-9a-f]{6}$/.test(out.color)) fail(400, 'Bitte eine Farbe wählen.'); }
   if ('level' in b) { if (!['type', 'busy', 'off'].includes(b.level)) fail(400, 'Freigabe ungültig'); out.level = b.level; }
+  if ('firm' in b) { if (b.firm && !hasFirm(b.firm)) fail(400, 'Firma nicht gefunden'); out.firm = b.firm || ''; }
   if ('showTitle' in b) out.showTitle = b.showTitle === true;
   if ('feedUrl' in b) {
     out.feedUrl = '';
@@ -1179,7 +1222,7 @@ function pushDropUser(uid) { const P = pushStore(); for (const [k, x] of Object.
 const TYPE_LABEL = id => ownItem(typesCfg(), id)?.name || (isBuiltin(id) ? BUILTIN_TYPES[id] : 'Termin');
 const pushDay = d => { const [y, mo, da] = d.split('-').map(Number); const w = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][new Date(Date.UTC(y, mo - 1, da)).getUTCDay()]; return `${w} ${String(da).padStart(2, '0')}.${String(mo).padStart(2, '0')}.`; };
 const pushPlace = ev => ev.fromAddress && ev.toAddress ? `${ev.fromAddress} → ${ev.toAddress}` : ev.address || ev.fromAddress || '';
-const pushLine = ev => `${pushDay(ev.date)} ${ev.start}–${ev.end} · ${TYPE_LABEL(ev.type)}${pushPlace(ev) ? ' · ' + pushPlace(ev) : ''}`;
+const pushLine = ev => `${pushDay(ev.date)} ${ev.start}–${ev.end} · ${firmList().length > 1 ? firmOf(ev).company.name + ' · ' : ''}${TYPE_LABEL(ev.type)}${pushPlace(ev) ? ' · ' + pushPlace(ev) : ''}`;
 // Änderungen sammeln (z. B. mehrtägige Aufträge) und je Person zu einer Nachricht zusammenfassen
 const pushQueue = new Map();
 function pushQueueAdd(uid, kind, ev, before, after) {
@@ -1372,23 +1415,39 @@ function addrOk(v) {
 const ADDR_MSG = 'Bitte die vollständige Anschrift eintragen: Straße (oder Postfach) sowie PLZ und Ort.';
 const viennaDay = (t = Date.now()) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Europe/Vienna' });
 // Nächste Nummer: eingestellt oder z. B. 2026-0001; neues Jahr → wieder bei 1
-function nextInvoiceNo(take) {
+function nextInvoiceNo(f, take) {
   const year = viennaDay().slice(0, 4);
-  let next = db.invoiceCfg.next || `${year}-0001`;
+  let next = f.invoiceCfg.next || `${year}-0001`;
   const ym = next.match(/^(.*?)(20\d\d)(\D+)(\d+)$/);
   if (ym && ym[2] < year) next = `${ym[1]}${year}${ym[3]}${'1'.padStart(ym[4].length, '0')}`;
-  while (Object.values(db.invoices).some(x => x.no === next)) next = bumpNo(next);
-  if (take) db.invoiceCfg.next = bumpNo(next);
+  while (Object.values(db.invoices).some(x => x.no === next && firmOf(x) === f)) next = bumpNo(next);
+  if (take) f.invoiceCfg.next = bumpNo(next);
   return next;
 }
 // Nur ausgefüllte Firmendaten
-const companyNow = () => { const out = {}; for (const [k, v] of Object.entries(db.company || {})) if (v) out[k] = v; return out; };
+const companyNow = x => { const f = firmOf(x), out = { firm: f.id }; for (const [k, v] of Object.entries(f.company)) if (v) out[k] = v; return out; }; // x: Termin oder Rechnung
 const bumpNo = no => no.replace(/(\d+)$/, d => String(Number(d) + 1).padStart(d.length, '0'));
 function issueInvoice(inv, me) {
-  inv.no = nextInvoiceNo(true);
+  inv.firm = firmOf(inv).id;
+  inv.no = nextInvoiceNo(firmOf(inv), true);
   inv.date = viennaDay();
-  inv.company = cleanTexts(companyNow(), ['name', 'street', 'city', 'phone', 'email', 'web', 'uid', 'fn', 'bank', 'iban', 'bic', 'color']);
+  inv.company = cleanTexts(companyNow(inv), ['name', 'street', 'city', 'phone', 'email', 'web', 'uid', 'fn', 'bank', 'iban', 'bic', 'color', 'firm']);
   inv.status = 'ausgestellt'; inv.issued = now(); inv.issuedBy = me.name; inv.pdf = false;
+}
+
+/* ---------- Firma eines Termins ---------- */
+// Alle Tage eines Auftrags gehören zur selben Firma. Mit Angebot oder ausgestellter Rechnung steht die Firma fest.
+function setEventFirm(ev, old, isAdmin) {
+  const root = ev.series && Object.hasOwn(db.events, ev.series) ? db.events[ev.series] : null;
+  if (!old) { if (root) ev.firm = firmOf(root).id; return; }
+  const was = firmOf(old).id;
+  if (ev.firm === was) return;
+  if (!isAdmin) { ev.firm = was; return; }
+  const days = Object.values(db.events).filter(e => e.id !== ev.id && ev.series && (e.series === ev.series || e.id === ev.series)), ids = [ev.id, ...days.map(e => e.id)];
+  if (ids.some(i => db.offers[i])) fail(409, 'Für diesen Auftrag gibt es schon ein Angebot. Die Firma lässt sich nicht mehr ändern.');
+  const invs = Object.values(db.invoices).filter(x => ids.includes(x.eventId));
+  if (invs.some(x => x.no)) fail(409, 'Für diesen Auftrag gibt es schon eine Rechnung. Die Firma lässt sich nicht mehr ändern.');
+  for (const x of [...days, ...invs]) x.firm = ev.firm;
 }
 
 /* ---------- Wer darf welchen Termin sehen ---------- */
@@ -1430,9 +1489,10 @@ function cleanupVideoUploads() {
 }
 /* ---------- Aufbewahrung: wann Fotos und Videos gelöscht werden ---------- */
 const DAY = 864e5, KEEP = { video: 91 * DAY, photo: 365 * DAY };
-const ORDER_TYPES = ['uebersiedlung', 'raeumung'];
+// Auftrag = alles außer Besichtigung, Büro, Lager und Halteverbot, auch eigene Terminarten
+const isOrder = type => !!type && !['besichtigung', 'angebot', 'lager', 'hv'].includes(type);
 const dayEnd = d => { const t = Date.parse(d + 'T23:59:59'); return Number.isFinite(t) ? t : null; };
-const followUps = visitId => Object.values(db.events).filter(e => e.fromVisit === visitId && ORDER_TYPES.includes(e.type));
+const followUps = visitId => Object.values(db.events).filter(e => e.fromVisit === visitId && isOrder(e.type));
 // Letzter Einsatztag eines Termins samt Serie
 function lastDay(ev) {
   const root = ev.series || ev.id;

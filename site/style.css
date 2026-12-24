@@ -693,3 +693,28 @@ button.primary.wa-btn { background: #1da851; border-color: #1da851; color: #fff;
 .partner-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .partner-name { display: flex; gap: 10px; } .partner-name label:first-child { flex: 1; } .partner-name input[type=color] { height: 42px; width: 60px; padding: 4px; }
 @media (max-width: 899px) { .month .p-chip { font-size: 0; height: 7px; padding: 0; border-left-width: 8px; } }
+
+/* ---------- Mehrere Firmen eines Inhabers ---------- */
+.brand-logos { display: flex; align-items: center; gap: 6px; flex: none; }
+.login-logos { display: flex; align-items: center; justify-content: center; gap: 18px; flex-wrap: wrap; }
+.login-logos .login-logo { margin: 0; }
+.login-logos .login-logo:not(:only-child) { max-width: 44%; height: 70px; }
+.firm-tag { display: inline-block; border-radius: 4px; padding: 0 5px; margin-right: 5px; font-size: .78em; font-weight: 800; line-height: 1.5; letter-spacing: .02em; vertical-align: baseline; box-shadow: 0 0 0 1px rgba(255,255,255,.7); }
+.d-firm { font-weight: 600; margin: 2px 0 6px; }
+#firmBox { display: flex; flex-wrap: wrap; gap: 6px; border: 0; background: none; overflow: visible; }
+#firmBox label span { border: 1px solid var(--line); border-radius: 8px; }
+#firmBox.invalid { border-radius: 8px; padding: 4px; outline: 2px solid var(--danger); }
+#firmBox input:disabled + span { opacity: .6; }
+.firm-item { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; font: inherit; font-size: .92rem; color: inherit; cursor: pointer; }
+.firm-item img { width: 76px; height: 46px; object-fit: contain; flex: none; background: #fff; border-radius: 6px; }
+.firm-item > span:nth-child(2) { flex: 1; min-width: 0; }
+.firm-edit { color: var(--primary); font-weight: 600; white-space: nowrap; }
+#btnTypesClear { margin: 4px 0 10px; }
+#typeGoneBox summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
+@media (max-width: 600px) {
+  .brand-logos .brand-logo:not(:only-child) { height: 34px; max-width: 62px; }
+  .firm-item { gap: 10px; } .firm-item img { width: 54px; height: 36px; } .firm-edit { display: none; }
+}
+/* Lange Firmennamen oder Terminarten dürfen die Seite am Handy nicht verbreitern */
+.filters { min-width: 0; }
+@media (max-width: 600px) { .filters { flex: 1 1 100%; flex-wrap: wrap; } .filters select { flex: 1 1 40%; } #filterFirm { flex-basis: 100%; } }
