@@ -7,6 +7,7 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const stream = require('node:stream');
+const partner = require('./partner.js');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
@@ -25,7 +26,7 @@ fs.mkdirSync(INVOICE_DIR, { recursive: true });
 fs.mkdirSync(PROTO_DIR, { recursive: true });
 
 /* ---------- Speicher ---------- */
-let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, company: {}, logo: null, offers: {}, offerSeq: {}, videos: {}, retention: { live: false }, invoices: {}, invoiceCfg: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
+let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, company: {}, logo: null, partners: {}, offers: {}, offerSeq: {}, videos: {}, retention: { live: false }, invoices: {}, invoiceCfg: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
 if (fs.existsSync(DB_FILE)) {
   // kaputte Datei (z. B. Stromausfall): letzte gute Fassung nehmen, statt nicht mehr zu starten
   let data;
@@ -184,6 +185,16 @@ async function handle(req, res) {
   if (p === '/api/logo' && m === 'GET') {
     if (!db.logo || !fs.existsSync(LOGO_FILE)) fail(404, 'Kein Logo');
     return send(res, 200, fs.readFileSync(LOGO_FILE), { 'Content-Type': db.logo.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' });
+  }
+
+  // Kalender-Link für einen Partner: der geheime Teil im Link ist der Zugang
+  let fr;
+  if ((fr = p.match(/^\/api\/partner-feed\/([0-9a-f]{48})\.ics$/)) && m === 'GET') {
+    const pt = Object.values(db.partners).find(x => x.token === fr[1]);
+    if (!pt || pt.level === 'off') fail(404, 'Dieser Link gilt nicht mehr');
+    if (!pt.seen || now() - pt.seen > 3600e3) { pt.seen = now(); save(); }
+    const today = viennaDay(), days = partner.shareDays(Object.values(db.events), pt.level, TYPE_LABEL, partner.addDays(today, -31), partner.addDays(today, 400));
+    return send(res, 200, Buffer.from(partner.toIcs(days, companyNow().name, pt.id)), { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="belegt.ics"', 'X-Robots-Tag': 'noindex' });
   }
 
   if (p === '/api/setup' && m === 'POST') {
@@ -602,6 +613,37 @@ async function handle(req, res) {
     }
   }
 
+  /* Partnerfirmen: nur Admins */
+  if (p === '/api/partner-days' || p === '/api/partners' || p.startsWith('/api/partners/')) {
+    if (!isAdmin) fail(403, 'Nur für Admins');
+    const list = () => Object.values(db.partners).sort((a, b) => a.created - b.created);
+    if (p === '/api/partner-days' && m === 'GET') return send(res, 200, { partners: list().filter(x => x.feedUrl).map(({ id, name, color }) => ({ id, name, color })),
+      days: list().flatMap(x => x.feedUrl ? (x.days || []).map(d => ({ ...d, partner: x.id })) : []) });
+    const view = ({ days, ...x }) => ({ ...x, count: (days || []).filter(d => d.date >= viennaDay()).length });
+    if (p === '/api/partners' && m === 'GET') return send(res, 200, { partners: list().map(view) });
+    if (p === '/api/partners' && m === 'POST') {
+      const b = await readJson(req);
+      if (list().length >= 50) fail(400, 'Mehr als 50 Partner sind nicht möglich.');
+      const x = { id: newId(), token: crypto.randomBytes(24).toString('hex'), level: 'type', feedUrl: '', showTitle: false, created: now(), days: [], ...partnerPatch(b, null) };
+      db.partners[x.id] = x; saveNow();
+      if (x.feedUrl) await partnerRefresh(x);
+      return send(res, 200, { partner: view(x) });
+    }
+    const pr = p.match(/^\/api\/partners\/([\w-]{1,80})(\/refresh|\/new-link)?$/), x = pr && Object.hasOwn(db.partners, pr[1]) ? db.partners[pr[1]] : null;
+    if (!x) fail(404, 'Partner nicht gefunden');
+    if (!pr[2] && m === 'PATCH') {
+      const c = partnerPatch(await readJson(req), x), refetch = ('feedUrl' in c && c.feedUrl !== x.feedUrl) || ('showTitle' in c && c.showTitle !== x.showTitle);
+      Object.assign(x, c);
+      if (refetch) { x.days = []; x.error = ''; x.fetched = null; }
+      saveNow();
+      if (refetch && x.feedUrl) await partnerRefresh(x);
+      return send(res, 200, { partner: view(x) });
+    }
+    if (!pr[2] && m === 'DELETE') { delete db.partners[x.id]; saveNow(); return send(res, 200, {}); }
+    if (pr[2] === '/refresh' && m === 'POST') { if (x.feedUrl) await partnerRefresh(x); return send(res, 200, { partner: view(x) }); }
+    if (pr[2] === '/new-link' && m === 'POST') { x.token = crypto.randomBytes(24).toString('hex'); x.seen = null; saveNow(); return send(res, 200, { partner: view(x) }); }
+  }
+
   /* Angebote und Firmendaten: nur Admins */
   if (p === '/api/logo' && (m === 'PUT' || m === 'DELETE')) {
     if (!isAdmin) fail(403, 'Nur für Admins');
@@ -956,6 +998,37 @@ const pick = (o, keys) => Object.fromEntries(keys.filter(k => o && k in o).map(k
 // Nur bekannte Felder, nur Text, begrenzte Länge
 const imageType = b => b.length > 8 && b.readUInt32BE(0) === 0x89504e47 ? 'image/png' : b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg' : null;
 const brand = () => ({ name: db.company?.name || '', color: db.company?.color || '', logo: db.logo ? db.logo.v : null });
+/* ---------- Partnerfirmen ---------- */
+function partnerPatch(b, old) {
+  const out = {};
+  if (!old || 'name' in b) {
+    out.name = String(b.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!out.name) fail(400, 'Bitte den Namen der Partnerfirma eintragen.');
+    if (Object.values(db.partners).some(x => x !== old && nameKey(x.name) === nameKey(out.name))) fail(409, 'Diesen Partner gibt es schon.');
+  }
+  if (!old || 'color' in b) { out.color = String(b.color ?? '').toLowerCase(); if (!/^#[0-9a-f]{6}$/.test(out.color)) fail(400, 'Bitte eine Farbe wählen.'); }
+  if ('level' in b) { if (!['type', 'busy', 'off'].includes(b.level)) fail(400, 'Freigabe ungültig'); out.level = b.level; }
+  if ('showTitle' in b) out.showTitle = b.showTitle === true;
+  if ('feedUrl' in b) {
+    out.feedUrl = '';
+    if (String(b.feedUrl || '').trim()) { try { out.feedUrl = partner.cleanFeedUrl(b.feedUrl); } catch (err) { fail(400, err.message); } }
+    if (Object.values(db.partners).some(x => out.feedUrl.includes(x.token))) fail(400, 'Das ist euer eigener Link. Hier gehört der Link hinein, den ihr vom Partner bekommt.');
+  }
+  return out;
+}
+// Kalender eines Partners holen; bei Fehlern bleiben die zuletzt geladenen Tage stehen
+async function partnerRefresh(x) {
+  const url = x.feedUrl, title = x.showTitle, today = viennaDay();
+  let days = null, error = '';
+  try { days = partner.parseIcs(await partner.fetchIcs(url), partner.addDays(today, -31), partner.addDays(today, 400), title).slice(0, 5000); }
+  catch (err) { error = err.message; }
+  if (db.partners[x.id] !== x || x.feedUrl !== url || x.showTitle !== title) return; // inzwischen geändert oder gelöscht
+  if (days) { x.days = days; x.fetched = now(); }
+  x.error = error; save();
+}
+async function partnerRefreshAll() { for (const x of Object.values(db.partners)) if (x.feedUrl) await partnerRefresh(x); }
+setTimeout(() => partnerRefreshAll().catch(() => {}), 10e3).unref();
+setInterval(() => partnerRefreshAll().catch(() => {}), 15 * 60e3).unref();
 /* ---------- Kundenkartei ---------- */
 // Füllt sich aus den Terminen: gleicher Name und keine widersprüchliche Telefonnummer = gleicher Kunde
 const normName = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
