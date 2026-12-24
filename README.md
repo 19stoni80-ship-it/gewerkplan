@@ -4,7 +4,8 @@ Termin-App für Handwerks- und Transportbetriebe. Läuft im Browser und lässt s
 
 ## Funktionen
 - Tages-, Wochen- und Monatsansicht, Filter nach Person und Terminart, reservierte und mehrtägige Termine
-- Terminarten: Übersiedlung, Transport, Halteverbot aufstellen, Räumungen, Besichtigung, Angebot schreiben, Lager. Weitere legt ein Admin unter ⚙︎ an, nicht benötigte löscht er.
+- Terminarten: Übersiedlung, Transport, Halteverbot aufstellen, Räumungen, Besichtigung, Angebot schreiben, Lager. Das sind nur Vorschläge: Ein Admin löscht sie einzeln oder alle auf einmal und legt eigene an.
+- Mehrere Firmen eines Inhabers in einer App: je Firma eigenes Logo, eigener Briefkopf und eigene Nummern für Angebote und Rechnungen; Kalender, Mitarbeiter und Kunden sind gemeinsam. Jeder Termin gehört zu einer Firma, der Kalender lässt sich danach filtern.
 - Fotos, Videos und PDFs je Termin, Übergabeprotokoll mit Unterschrift, Arbeitszeiten, Abwesenheiten
 - Nur für Admins: Kundenkartei, Kalkulation, Angebote und Rechnungen als PDF mit Zahlungs-QR-Code, Auswertung
 - Benachrichtigungen aufs Handy (Web Push)
@@ -12,7 +13,7 @@ Termin-App für Handwerks- und Transportbetriebe. Läuft im Browser und lässt s
 
 ## Firma einrichten
 1. Beim ersten Start gibt es keinen Benutzer. Der Einrichtungscode steht im Protokoll: `docker logs gewerkplan-api`. Wer ihn eingibt, wird erster Admin.
-2. ⚙︎ → „Firmendaten“: Name, Anschrift, UID, Bankverbindung, Logo und Farbe. Daraus entstehen Kopfzeile, Anmeldeseite und Briefkopf.
+2. ⚙︎ → „Meine Firmen“: Name, Anschrift, UID, Bankverbindung, Logo und Farbe. Daraus entstehen Kopfzeile, Anmeldeseite und Briefkopf. Eine zweite Firma legst du an derselben Stelle an.
 3. ⚙︎ → „Mitarbeiter verwalten“: Mitarbeiter anlegen und Startpasswörter vergeben.
 4. ⚙︎ → „Kalkulation“ und „Rechnungen“: Standardsätze und nächste Rechnungsnummer eintragen.
 

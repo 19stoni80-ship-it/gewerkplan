@@ -28,27 +28,27 @@ let admin, user;
 const ev = o => ({ type: 'raeumung', date: '2027-01-11', start: '08:00', end: '12:00', people: ['Max'], person: 'Max', customer: 'Test', address: 'Testweg 1, 1010 Wien', phone: '1', floor: 'Erdgeschoss', lift: 'Ja', ...o });
 
 test('neue Instanz ist leer und neutral', async () => {
-  assert.deepEqual((await call('GET', '/api/brand')).data, { name: '', color: '', logo: null });
-  assert.equal((await call('GET', '/api/logo')).status, 404);
+  assert.deepEqual((await call('GET', '/api/brand')).data, { firms: [{ id: 'f1', name: '', short: '', color: '', logo: null }] });
+  assert.equal((await call('GET', '/api/logo/f1')).status, 404);
   admin = (await call('POST', '/api/setup', { code: 'TEST', name: 'Admin', password: 'passwort1' })).cookie;
   assert.match(admin, /^gewerkplan_sid=/);
-  assert.deepEqual((await call('GET', '/api/company', undefined, admin)).data.company, {});
+  assert.deepEqual((await call('GET', '/api/firms', undefined, admin)).data.firms[0].company, {});
   await call('POST', '/api/users', { name: 'Max', password: 'passwort2' }, admin);
   user = (await call('POST', '/api/login', { name: 'Max', password: 'passwort2' })).cookie;
 });
 test('Logo und Firmendaten nur für Admins, Anzeige ohne Anmeldung', async () => {
-  assert.equal((await call('PUT', '/api/logo', PNG)).status, 401);
-  assert.equal((await call('PUT', '/api/logo', PNG, user)).status, 403);
-  assert.equal((await call('DELETE', '/api/logo', undefined, user)).status, 403);
-  assert.equal((await call('PUT', '/api/logo', Buffer.from('<svg onload="x"/>'), admin)).status, 400);
-  assert.equal((await call('PUT', '/api/logo', Buffer.concat([PNG, Buffer.alloc(3 * 1024 * 1024)]), admin)).status, 413);
-  assert.equal((await call('PUT', '/api/logo', PNG, admin)).status, 200);
-  const l = await call('GET', '/api/logo');
+  assert.equal((await call('PUT', '/api/firms/f1/logo', PNG)).status, 401);
+  assert.equal((await call('PUT', '/api/firms/f1/logo', PNG, user)).status, 403);
+  assert.equal((await call('DELETE', '/api/firms/f1/logo', undefined, user)).status, 403);
+  assert.equal((await call('PUT', '/api/firms/f1/logo', Buffer.from('<svg onload="x"/>'), admin)).status, 400);
+  assert.equal((await call('PUT', '/api/firms/f1/logo', Buffer.concat([PNG, Buffer.alloc(3 * 1024 * 1024)]), admin)).status, 413);
+  assert.equal((await call('PUT', '/api/firms/f1/logo', PNG, admin)).status, 200);
+  const l = await call('GET', '/api/logo/f1');
   assert.equal(l.headers.get('content-type'), 'image/png'); assert.ok(l.data.equals(PNG));
-  assert.equal((await call('PUT', '/api/company', { name: 'X', color: 'red' }, admin)).status, 400);
-  assert.equal((await call('PUT', '/api/company', { name: 'Muster Montagen', color: '#aa3300', iban: 'geheim' }, admin)).status, 200);
-  const b = (await call('GET', '/api/brand')).data;
-  assert.equal(b.name, 'Muster Montagen'); assert.ok(b.logo); assert.deepEqual(Object.keys(b), ['name', 'color', 'logo']);
+  assert.equal((await call('PUT', '/api/firms/f1', { name: 'X', color: 'red' }, admin)).status, 400);
+  assert.equal((await call('PUT', '/api/firms/f1', { name: 'Muster Montagen', color: '#aa3300', iban: 'geheim' }, admin)).status, 200);
+  const b = (await call('GET', '/api/brand')).data.firms[0];
+  assert.equal(b.name, 'Muster Montagen'); assert.ok(b.logo); assert.deepEqual(Object.keys(b), ['id', 'name', 'short', 'color', 'logo']);
 });
 test('Termine: Mitarbeiter sieht nur eigene', async () => {
   assert.equal((await call('PUT', '/api/events/a1', ev(), admin)).status, 200);
@@ -60,7 +60,7 @@ test('Rechnung erst mit vollständigen Firmendaten, Farbe bleibt am Beleg', asyn
   const d = await call('POST', '/api/events/a1/invoices', inv, admin); assert.equal(d.status, 200, JSON.stringify(d.data));
   const id = d.data.invoice.id;
   assert.equal((await call('POST', `/api/invoices/${id}/issue`, {}, admin)).status, 400);
-  await call('PUT', '/api/company', { name: 'Muster Montagen', street: 'Weg 2', city: '1010 Wien', uid: 'ATU12345678', color: '#aa3300' }, admin);
+  await call('PUT', '/api/firms/f1', { name: 'Muster Montagen', street: 'Weg 2', city: '1010 Wien', uid: 'ATU12345678', color: '#aa3300' }, admin);
   const r = await call('POST', `/api/invoices/${id}/issue`, {}, admin); assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.invoice.company.name, 'Muster Montagen'); assert.equal(r.data.invoice.company.color, '#aa3300');
 });
