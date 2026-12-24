@@ -166,15 +166,17 @@ const loadBrand = () => api('GET', '/api/brand').then(b => { showBrand(b); if (m
 /* ---------- Server-Zugriff ---------- *//* ---------- Server-Zugriff ---------- */
 let me = null;      // angemeldeter Mitarbeiter
 let users = [];     // alle Mitarbeiter
+let tenant = store.get('tenant', null); // Firma dieser Anmeldung { id, code }; null, wenn der Server nur eine Firma führt
 async function api(method, url, body, raw, extra = {}) {
-  const headers = { 'X-Gewerkplan': '1', ...extra };
+  const headers = { 'X-Gewerkplan': '1', ...(tenant ? { 'X-Gewerkplan-Firma': tenant.id } : {}), ...extra };
   if (body !== undefined) headers['Content-Type'] = raw ? (body.type || 'image/jpeg') : 'application/json';
   let r;
   try { r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : raw ? body : JSON.stringify(body) }); }
   catch { throw new Error('Keine Verbindung zum Server'); }
   const data = (r.headers.get('content-type') || '').includes('json') ? await r.json() : null;
   if (r.status === 413) throw new Error('Die Datei ist zu groß');
-  if (r.status === 401 && me && !url.endsWith('/login')) { me = null; showLogin('login', 'Bitte neu anmelden.'); }
+  if (data?.needFirm && me) { me = null; start(); } // Firma gewechselt oder gesperrt
+  else if (r.status === 401 && me && !url.endsWith('/login')) { me = null; showLogin('login', 'Bitte neu anmelden.'); }
   if (!r.ok) throw Object.assign(new Error(data?.error || `Fehler ${r.status}`), { status: r.status });
   return data;
 }
@@ -1135,6 +1137,7 @@ async function openSettings() {
   sForm.remindBefore.checked = settings.remindBefore;
   sForm.remindMinutes.value = settings.remindMinutes;
   sForm.onlyMine.checked = settings.onlyMine;
+  $('#firmAccess').hidden = !tenant || me?.role !== 'admin'; $('#firmCode').textContent = tenant?.code || '';
   $('#meInfo').innerHTML = me ? `<b>${esc(me.name)}</b> <span class="role-pill">${me.role === 'admin' ? 'Admin' : 'Mitarbeiter'}</span><br><small>${me.role === 'admin' ? 'Du siehst alle Termine.' : 'Du siehst die Termine, bei denen du eingeteilt bist.'}</small>` : '';
   $('#meAvatar').textContent = (me?.name || '?').trim().charAt(0).toUpperCase();
   for (const el of document.querySelectorAll('#dlgSettings [data-admin]')) el.hidden = me?.role !== 'admin';
@@ -1195,8 +1198,13 @@ $('#btnSettingsCancel').onclick = () => $('#dlgSettings').close();
 $('#btnLogout').onclick = async () => {
   await pushUnsubscribe(); // dieses Gerät bekommt nach dem Abmelden keine Nachrichten mehr
   try { await api('POST', '/api/logout', {}); } catch {}
-  me = null; events = []; absences = []; partnerData = { partners: [], days: [] }; customers = []; $('#custList').innerHTML = ''; timesList = []; $('#timesBody').innerHTML = ''; $('#btnCustSide').hidden = $('#btnStatsSide').hidden = true; $('#statsBody').innerHTML = ''; $('#dlgStats').close(); store.set('cache', {}); $('#dlgSettings').close(); render(); showLogin('login');
+  me = null; for (const el of document.querySelectorAll('.has-news')) el.classList.remove('has-news');
+  events = []; absences = []; partnerData = { partners: [], days: [] }; customers = []; $('#custList').innerHTML = ''; timesList = []; $('#timesBody').innerHTML = ''; $('#btnCustSide').hidden = $('#btnStatsSide').hidden = true; $('#statsBody').innerHTML = ''; $('#dlgStats').close(); store.set('cache', {}); $('#dlgSettings').close(); render(); showLogin('login');
 };
+// Noch keine Firma gewählt: neutrale Anmeldeseite ohne Logo
+function firmStep(msg = '') {
+  firms = []; showBrand(); showLogin('firm', msg);
+}
 $('#btnChangePw').onclick = () => { $('#dlgSettings').close(); showLogin('change'); };
 
 // Termine und Fotos von vor dem Login einmalig auf den Server laden
@@ -1225,13 +1233,20 @@ $('#btnExport').onclick = () => {
 };
 
 /* ---------- Partnerfirmen verwalten (Admins) ---------- */
-let partners = [], partnerCur = null;
+let partners = [], partnerReqs = [], partnerCur = null, partnerReq = null; // partnerReq: Anfrage, die gerade angenommen wird
 const pForm = $('#formPartner'), PARTNER_COLORS = ['#0f766e', '#7c3aed', '#b45309', '#be185d', '#0369a1', '#4d7c0f'];
 const partnerErr = m => { $('#partnerError').textContent = m; $('#partnerError').hidden = !m; };
-const partnerLinkOf = p => `${location.origin}/api/partner-feed/${p.token}.ics`;
+const partnerLinkOf = p => location.origin + p.link;
 const whenText = ms => new Date(ms).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-async function loadPartnerDays() { partnerData = await api('GET', '/api/partner-days'); cacheData(); render(); }
+async function loadPartnerDays() {
+  partnerData = await api('GET', '/api/partner-days'); cacheData(); render();
+  for (const el of [$('#btnSettings'), $('#setNav [data-pane=panePartners]')]) el.classList.toggle('has-news', partnerData.requests > 0);
+}
+const partnerFeeds = p => !!p.feedUrl || p.peer?.state === 'active'; // sehen wir Tage des Partners?
 function partnerState(p) {
+  if (p.peer?.state === 'sent') return ['warn', 'Anfrage gesendet'];
+  if (p.peer?.state === 'ended') return ['warn', 'nicht verknüpft'];
+  if (p.peer) return p.error ? ['warn', 'keine Daten'] : ['ok', p.level === 'off' ? 'nur wir sehen' : 'verknüpft'];
   if (p.feedUrl && p.error) return ['warn', 'Fehler beim Abrufen'];
   if (p.feedUrl && p.level !== 'off') return ['ok', p.seen ? 'verbunden' : 'wir sehen den Partner'];
   if (p.feedUrl) return ['ok', 'nur wir sehen'];
@@ -1239,20 +1254,26 @@ function partnerState(p) {
 }
 async function renderPartners() {
   if (me?.role !== 'admin') return;
-  try { partners = (await api('GET', '/api/partners')).partners; } catch (err) { $('#partnerList').innerHTML = `<p class="error">${esc(err.message)}</p>`; return; }
+  try { const r = await api('GET', '/api/partners'); partners = r.partners; partnerReqs = r.requests || []; } catch (err) { $('#partnerList').innerHTML = `<p class="error">${esc(err.message)}</p>`; return; }
+  $('#partnerRequests').innerHTML = partnerReqs.map(q => `<div class="partner-box partner-req"><span><b>${esc(q.name)}</b> möchte sich mit euch verknüpfen.<small>Kennung: ${esc(q.code)} · ${whenText(q.created)}</small></span>
+    <button type="button" class="primary" data-req-ok="${esc(q.from)}">Annehmen …</button><button type="button" data-req-no="${esc(q.from)}">Ablehnen</button></div>`).join('');
   $('#partnerList').innerHTML = partners.map(p => {
     const [cls, txt] = partnerState(p), sees = { type: 'Tag + Art', busy: 'nur „belegt“', off: 'nichts' }[p.level];
-    return `<button type="button" class="partner-item" data-partner="${esc(p.id)}"><i style="--c:${esc(p.color)}"></i><span class="p-name"><b>${esc(p.name)}</b><small>sieht: ${sees} · ihr seht: ${p.feedUrl ? `${p.count} ${p.count === 1 ? 'Eintrag' : 'Einträge'} ab heute` : 'noch nichts'}</small>${p.feedUrl && p.error ? `<small class="warn">${esc(p.error)}</small>` : ''}</span><span class="p-state ${cls}">${txt}</span></button>`;
+    return `<button type="button" class="partner-item" data-partner="${esc(p.id)}"><i style="--c:${esc(p.color)}"></i><span class="p-name"><b>${esc(p.name)}</b><small>sieht: ${sees} · ihr seht: ${partnerFeeds(p) ? `${p.count} ${p.count === 1 ? 'Eintrag' : 'Einträge'} ab heute` : 'noch nichts'}</small>${p.feedUrl && p.error ? `<small class="warn">${esc(p.error)}</small>` : ''}</span><span class="p-state ${cls}">${txt}</span></button>`;
   }).join('') || '<p class="hint">Noch keine Partner verbunden.</p>';
 }
-function openPartner(p) {
-  partnerCur = p; partnerErr('');
-  $('#partnerTitle').textContent = p ? p.name : 'Partner hinzufügen';
-  pForm.name.value = p?.name || ''; pForm.color.value = p?.color || PARTNER_COLORS.find(c => !partners.some(x => x.color === c)) || PARTNER_COLORS[0];
+function openPartner(p, req = null) {
+  partnerCur = p; partnerReq = req; partnerErr('');
+  $('#partnerTitle').textContent = req ? 'Anfrage annehmen' : p ? p.name : 'Partner hinzufügen';
+  $('#partnerAsk').hidden = !(req || p?.peer);
+  $('#partnerAsk').textContent = req ? `${req.name} sieht danach eure belegten Tage, und ihr seht ihre. Was genau, legst du hier fest.` : { sent: 'Die Anfrage ist gesendet. Sobald der Partner sie annimmt, seht ihr gegenseitig eure belegten Tage. Stimmt die Kennung nicht, passiert nichts.', active: `Verknüpft über Gewerkplan.${p?.error ? ' ' + p.error : ''}`, ended: 'Der Partner hat abgelehnt oder die Verknüpfung beendet. Zum Neuverknüpfen diesen Eintrag entfernen und neu anfragen.' }[p?.peer?.state] || '';
+  $('#partnerPeer').hidden = !tenant || !!p || !!req; pForm.peerCode.value = '';
+  $('#partnerFeed').hidden = !!(req || p?.peer); pForm.querySelector('[type=submit]').textContent = req ? 'Annehmen' : 'Speichern';
+  pForm.name.value = p?.name || req?.name || ''; pForm.color.value = p?.color || PARTNER_COLORS.find(c => !partners.some(x => x.color === c)) || PARTNER_COLORS[0];
   fillFirmSelect(pForm.firm, 'Alle meine Firmen'); pForm.firm.value = p?.firm || ''; $('#partnerFirmWrap').hidden = !multiFirm();
   pForm.level.value = p?.level || 'type'; pForm.feedUrl.value = p?.feedUrl || ''; pForm.showTitle.checked = !!p?.showTitle;
-  $('#partnerShare').hidden = !p; $('#btnPartnerDel').hidden = !p; $('#partnerFeedHead').textContent = (p ? '2. ' : '') + 'Link vom Partner' + (p ? '' : ' (falls schon da)');
-  if (p) {
+  $('#partnerShare').hidden = !p || !!p.peer; $('#btnPartnerDel').hidden = !p; $('#partnerFeedHead').textContent = (p ? '2. ' : '') + (p || !tenant ? 'Link vom Partner' + (p ? '' : ' (falls schon da)') : 'Oder: Kalender aus Outlook, Google oder einer anderen App');
+  if (p && !p.peer) {
     $('#partnerLink').value = partnerLinkOf(p);
     $('#partnerInfo').textContent = [p.level === 'off' ? 'Der Link ist gesperrt.' : p.seen ? `Zuletzt abgerufen: ${whenText(p.seen)}` : 'Noch nicht abgerufen.', p.fetched ? `Kalender des Partners zuletzt geladen: ${whenText(p.fetched)}` : ''].filter(Boolean).join(' ');
   }
@@ -1260,6 +1281,14 @@ function openPartner(p) {
 }
 $('#btnPartnerNew').onclick = () => openPartner(null);
 $('#partnerList').addEventListener('click', e => { const b = e.target.closest('[data-partner]'); if (b) openPartner(partners.find(p => p.id === b.dataset.partner)); });
+$('#partnerRequests').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const q = partnerReqs.find(x => x.from === (b.dataset.reqOk || b.dataset.reqNo)); if (!q) return;
+  if (b.dataset.reqOk) return openPartner(null, q);
+  if (!confirm(`Anfrage von ${q.name} ablehnen?`)) return;
+  try { await api('DELETE', '/api/partner-requests/' + q.from); } catch (err) { alert(err.message); }
+  renderPartners(); loadPartnerDays().catch(() => {});
+});
 $('#btnPartnerCancel').onclick = () => $('#dlgPartner').close();
 async function afterPartner(p) { await renderPartners(); loadPartnerDays().catch(() => {}); if (p) openPartner(p); else $('#dlgPartner').close(); }
 pForm.addEventListener('submit', async e => {
@@ -1267,8 +1296,8 @@ pForm.addEventListener('submit', async e => {
   const btn = pForm.querySelector('[type=submit]'), isNew = !partnerCur, label = btn.textContent; btn.disabled = true; partnerErr('');
   if (pForm.feedUrl.value.trim()) btn.textContent = 'Lädt …'; // der Server holt gleich den Kalender des Partners, das kann bis zu 15 s dauern
   try {
-    const { partner: p } = await api(isNew ? 'POST' : 'PATCH', '/api/partners' + (isNew ? '' : '/' + partnerCur.id), { name: pForm.name.value, color: pForm.color.value, level: pForm.level.value, firm: pForm.firm.value, feedUrl: pForm.feedUrl.value.trim(), showTitle: pForm.showTitle.checked });
-    await afterPartner(isNew || p.error ? p : null); // neu: offen lassen, damit man den Link gleich verschicken kann
+    const { partner: p } = await api(isNew ? 'POST' : 'PATCH', partnerReq ? '/api/partner-requests/' + partnerReq.from : '/api/partners' + (isNew ? '' : '/' + partnerCur.id), { peerCode: isNew && !partnerReq ? pForm.peerCode.value.trim() : '', name: pForm.name.value, color: pForm.color.value, level: pForm.level.value, firm: pForm.firm.value, feedUrl: pForm.feedUrl.value.trim(), showTitle: pForm.showTitle.checked });
+    await afterPartner(!p.peer && (isNew || p.error) ? p : null); // neu: offen lassen, damit man den Link gleich verschicken kann
     if (p.feedUrl && p.error) partnerErr('Gespeichert, aber der Kalender des Partners lässt sich nicht laden: ' + p.error);
   } catch (err) { partnerErr(err.message); } finally { btn.disabled = false; btn.textContent = label; }
 });
@@ -1909,7 +1938,8 @@ function showLogin(mode, msg = '') {
   const v = $('#loginView');
   v.dataset.mode = mode;
   v.querySelectorAll('[data-for]').forEach(el => el.hidden = !el.dataset.for.split(' ').includes(mode));
-  $('#loginTitle').textContent = { login: 'Anmelden', setup: 'Ersteinrichtung', change: 'Passwort festlegen' }[mode];
+  $('#btnOtherFirm').hidden = !tenant;
+  $('#loginTitle').textContent = { firm: 'Welche Firma?', login: 'Anmelden', setup: 'Zugang einrichten', change: 'Passwort festlegen' }[mode];
   $('#loginMsg').textContent = msg; $('#loginMsg').hidden = !msg;
   $('#loginError').hidden = true;
   $('#formLogin').reset();
@@ -1922,7 +1952,8 @@ $('#formLogin').addEventListener('submit', async e => {
   const f = e.target, mode = $('#loginView').dataset.mode;
   const err = m => { $('#loginError').textContent = m; $('#loginError').hidden = false; };
   try {
-    if (mode !== 'login' && f.password.value !== f.password2.value) return err('Die beiden Passwörter sind nicht gleich.');
+    if (mode !== 'login' && mode !== 'firm' && f.password.value !== f.password2.value) return err('Die beiden Passwörter sind nicht gleich.');
+    if (mode === 'firm') return await chooseFirm(f.firm.value);
     let r;
     if (mode === 'login') r = await api('POST', '/api/login', { name: f.name.value, password: f.password.value });
     else if (mode === 'setup') r = await api('POST', '/api/setup', { code: f.code.value, name: f.name.value, password: f.password.value });
@@ -1933,8 +1964,50 @@ $('#formLogin').addEventListener('submit', async e => {
     await loadAll();
   } catch (x) { err(x.message); }
 });
+/* ---------- Mehrere Firmen auf einer Adresse ---------- */
+// Firma wählen: Alles, was dieses Gerät von einer anderen Firma gespeichert hat, wird vorher gelöscht
+function switchTenant(t) {
+  if (store.get('tenant', null)) for (const k of Object.keys(localStorage)) if (k.startsWith('gewerkplan.')) localStorage.removeItem(k);
+  store.set('tenant', t); location.reload();
+}
+async function chooseFirm(code, setup = '') {
+  if (!code.trim()) throw new Error('Bitte die Firmenkennung eintragen.');
+  const { firm } = await api('POST', '/api/firm', { code });
+  if (tenant && tenant.id !== firm.id) await pushUnsubscribe().catch(() => {});
+  if (setup) history.replaceState(null, '', `#firma=${firm.code}&code=${encodeURIComponent(setup)}`);
+  switchTenant(firm);
+  await new Promise(() => {}); // Seite lädt neu
+}
+$('#btnOtherFirm').onclick = async () => {
+  try { await pushUnsubscribe().catch(() => {}); await api('DELETE', '/api/firm'); switchTenant(null); } catch (x) { $('#loginError').textContent = x.message; $('#loginError').hidden = false; }
+};
+$('#btnFirmLink').onclick = e => copyText(e.target, `${location.origin}/#firma=${tenant.code}`);
+// Einladung im Link: #firma=<Kennung> und beim ersten Admin zusätzlich &code=<Code>
+let invite = null;
+async function readInvite() {
+  const h = new URLSearchParams(location.hash.slice(1)); if (!h.get('firma')) return;
+  const code = h.get('firma').toLowerCase(), setup = h.get('code') || '';
+  history.replaceState(null, '', location.pathname); // Code nicht in der Adresszeile stehen lassen
+  if (tenant?.code !== code) {
+    if (tenant && !confirm('Dieses Gerät ist schon bei einer anderen Firma angemeldet. Zur Firma aus der Einladung wechseln?')) return;
+    await chooseFirm(code, setup); // lädt die Seite neu
+  }
+  if (setup) invite = setup;
+}
 async function start() {
+  try {
+    const r = await api('GET', '/api/firm');
+    if (r.single) { if (tenant) { store.set('tenant', null); tenant = null; } }
+    else {
+      if (r.firm && !tenant) { tenant = r.firm; store.set('tenant', tenant); }
+      else if (r.firm && r.firm.id !== tenant.id) return switchTenant(r.firm);
+      else if (r.firm) { tenant = r.firm; store.set('tenant', tenant); }
+      try { await readInvite(); } catch (x) { if (!r.firm) return firmStep(x.message); alert(x.message); }
+      if (!r.firm) return firmStep(r.message);
+    }
+  } catch { /* offline: weiter mit den gespeicherten Daten */ }
   showBrand(); loadBrand();
+  if (invite) { showLogin('setup', 'Lege hier Name und Passwort für den Admin fest.'); $('#formLogin').code.value = invite; $('#setupCodeWrap').hidden = $('#setupHint').hidden = true; invite = null; return; }
   try {
     me = (await api('GET', '/api/me')).user;
   } catch (x) {

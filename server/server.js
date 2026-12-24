@@ -8,9 +8,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const stream = require('node:stream');
 const partner = require('./partner.js');
+const serveStatic = require('./static.js');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
+const FIRM_ID = process.env.FIRM_ID || ''; // gesetzt, wenn hub.js mehrere Firmen auf einer Adresse betreibt; sonst eigenständig
 const DB_FILE = path.join(DATA, 'db.json');
 const PHOTO_DIR = path.join(DATA, 'photos');
 const VIDEO_DIR = path.join(DATA, 'videos');
@@ -25,7 +27,7 @@ fs.mkdirSync(INVOICE_DIR, { recursive: true });
 fs.mkdirSync(PROTO_DIR, { recursive: true });
 
 /* ---------- Speicher ---------- */
-let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, partners: {}, offers: {}, videos: {}, retention: { live: false }, invoices: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
+let db = { users: [], sessions: {}, events: {}, photos: {}, files: {}, calcs: {}, calcRates: {}, partners: {}, offers: {}, partnerRequests: {}, videos: {}, retention: { live: false }, invoices: {}, types: { seq: 0, items: {} }, absences: {}, customers: {}, times: {}, protocols: {}, push: { subs: {}, prefs: {}, sent: {} } };
 if (fs.existsSync(DB_FILE)) {
   // kaputte Datei (z. B. Stromausfall): letzte gute Fassung nehmen, statt nicht mehr zu starten
   let data;
@@ -69,7 +71,7 @@ const now = () => Date.now();
 let setupCode = null;
 if (!db.users.length) {
   setupCode = process.env.SETUP_CODE || crypto.randomBytes(4).toString('hex').toUpperCase();
-  console.log(`Ersteinrichtung: noch kein Benutzer. Einrichtungscode: ${setupCode}`);
+  if (!FIRM_ID) console.log(`Ersteinrichtung: noch kein Benutzer. Einrichtungscode: ${setupCode}`);
 }
 
 /* ---------- Passwörter und Sitzungen ---------- */
@@ -174,14 +176,7 @@ async function handle(req, res) {
   const m = req.method;
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   if (!p.startsWith('/api/')) {
-    // Nur zum Testen ohne Caddy: STATIC_DIR liefert die App-Dateien aus
-    if (process.env.STATIC_DIR && m === 'GET') {
-      const f = path.join(process.env.STATIC_DIR, path.normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, ''));
-      if (f.startsWith(path.resolve(process.env.STATIC_DIR)) && fs.existsSync(f) && fs.statSync(f).isFile()) {
-        const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
-        return send(res, 200, fs.readFileSync(f), { 'Content-Type': types[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-      }
-    }
+    if (m === 'GET' && serveStatic(res, url.pathname)) return;
     return send(res, 404, { error: 'nicht gefunden' });
   }
   // Namen, die in JavaScript-Objekten eine Sonderbedeutung haben, nie als id zulassen
@@ -190,6 +185,7 @@ async function handle(req, res) {
   if (m !== 'GET' && req.headers['x-gewerkplan'] !== '1') return send(res, 403, { error: 'verboten' });
 
   let r;
+  if (p === '/api/firm' && m === 'GET') return send(res, 200, { single: true }); // eigenständig, ohne Firmenkennung
   if (p === '/api/status' && m === 'GET') return send(res, 200, { setupNeeded: !db.users.length });
 
   // Name, Farbe und Logo der Firma: ohne Anmeldung, weil die Anmeldeseite sie zeigt
@@ -203,22 +199,22 @@ async function handle(req, res) {
   // Kalender-Link für einen Partner: der geheime Teil im Link ist der Zugang
   let fr;
   if ((fr = p.match(/^\/api\/partner-feed\/([0-9a-f]{48})\.ics$/)) && m === 'GET') {
-    const pt = Object.values(db.partners).find(x => x.token === fr[1]);
-    if (!pt || pt.level === 'off') fail(404, 'Dieser Link gilt nicht mehr');
-    if (!pt.seen || now() - pt.seen > 3600e3) { pt.seen = now(); save(); }
-    const today = viennaDay(), days = partner.shareDays(Object.values(db.events).filter(e => !pt.firm || firmOf(e).id === pt.firm), pt.level, TYPE_LABEL, partner.addDays(today, -31), partner.addDays(today, 400));
-    return send(res, 200, Buffer.from(partner.toIcs(days, (pt.firm ? [firmOf(pt)] : firmList()).map(f => f.company.name).filter(Boolean).join(' / '), pt.id)), { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="belegt.ics"', 'X-Robots-Tag': 'noindex' });
+    const pt = Object.values(db.partners).find(x => x.token === fr[1] && !x.peer);
+    return send(res, 200, Buffer.from(partnerFeed(pt)), { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="belegt.ics"', 'X-Robots-Tag': 'noindex' });
   }
 
   if (p === '/api/setup' && m === 'POST') {
-    if (db.users.length) fail(409, 'Schon eingerichtet');
+    const rescue = db.users.length && db.rescue?.expires > now() ? db.rescue.code : ''; // neuer Admin-Zugang vom Betreiber
+    if (db.users.length && !rescue) fail(409, 'Dieser Link gilt nicht mehr. Bitte normal anmelden.');
     if (tooMany(ip)) fail(429, 'Zu viele Versuche, bitte später nochmal');
     const b = await readJson(req);
-    if (String(b.code || '').trim().toUpperCase() !== setupCode) { failed(ip); fail(403, 'Einrichtungscode stimmt nicht'); }
+    if (String(b.code || '').trim().toUpperCase() !== (rescue || setupCode)) { failed(ip); fail(403, 'Einrichtungscode stimmt nicht'); }
     if (!nameKey(b.name)) fail(400, 'Name fehlt');
     if (!pwOk(b.password)) fail(400, 'Passwort: mindestens 8 Zeichen');
-    const u = { id: newId(), name: String(b.name).trim().slice(0, 60), role: 'admin', active: true, created: now(), ...hashPw(b.password) };
-    db.users.push(u); setupCode = null;
+    let u = db.users.find(x => nameKey(x.name) === nameKey(b.name));
+    if (u) { Object.assign(u, { role: 'admin', active: true, mustChange: false }, hashPw(b.password)); endSessionsOf(u.id); pushDropUser(u.id); }
+    else { u = { id: newId(), name: String(b.name).trim().slice(0, 60), role: 'admin', active: true, created: now(), ...hashPw(b.password) }; db.users.push(u); }
+    setupCode = null; delete db.rescue;
     startSession(res, u);
     return send(res, 200, { user: publicUser(u, true) });
   }
@@ -628,17 +624,39 @@ async function handle(req, res) {
   }
 
   /* Partnerfirmen: nur Admins */
-  if (p === '/api/partner-days' || p === '/api/partners' || p.startsWith('/api/partners/')) {
+  if (p === '/api/partner-days' || p === '/api/partners' || p.startsWith('/api/partners/') || p.startsWith('/api/partner-requests/')) {
     if (!isAdmin) fail(403, 'Nur für Admins');
     const list = () => Object.values(db.partners).sort((a, b) => a.created - b.created);
-    if (p === '/api/partner-days' && m === 'GET') return send(res, 200, { partners: list().filter(x => x.feedUrl).map(({ id, name, color }) => ({ id, name, color })),
-      days: list().flatMap(x => x.feedUrl ? (x.days || []).map(d => ({ ...d, partner: x.id })) : []) });
-    const view = ({ days, ...x }) => ({ ...x, count: (days || []).filter(d => d.date >= viennaDay()).length });
-    if (p === '/api/partners' && m === 'GET') return send(res, 200, { partners: list().map(view) });
+    if (p === '/api/partner-days' && m === 'GET') return send(res, 200, { requests: Object.keys(db.partnerRequests).length, partners: list().filter(hasFeed).map(({ id, name, color }) => ({ id, name, color })),
+      days: list().flatMap(x => hasFeed(x) ? (x.days || []).map(d => ({ ...d, partner: x.id })) : []) });
+    // Zugangsschlüssel verknüpfter Firmen bleiben am Server
+    const view = ({ days, peer, ...x }) => ({ ...x, ...(peer ? { token: '', peer: { state: peer.state, code: peer.code || '' } } : { link: `/api/partner-feed/${FIRM_ID ? FIRM_ID + '/' : ''}${x.token}.ics` }), count: (days || []).filter(d => d.date >= viennaDay()).length });
+    if (p === '/api/partners' && m === 'GET') return send(res, 200, { partners: list().map(view), requests: Object.values(db.partnerRequests).sort((a, b) => a.created - b.created).map(({ from, name, code, created }) => ({ from, name, code, created })) });
+    const rq = p.match(/^\/api\/partner-requests\/(t[0-9a-f]{12})$/);
+    if (rq) {
+      const q = Object.hasOwn(db.partnerRequests, rq[1]) ? db.partnerRequests[rq[1]] : null; if (!q) fail(404, 'Diese Anfrage gibt es nicht mehr.');
+      if (m === 'DELETE') { delete db.partnerRequests[q.from]; saveNow(); hub.ask('link-end', { to: q.from, data: { token: q.token } }).catch(() => {}); return send(res, 200, {}); }
+      if (m !== 'POST') fail(404, 'nicht gefunden');
+      const b = await readJson(req);
+      // eigene offene Anfrage an dieselbe Firma oder eine beendete Verknüpfung wird durch die neue ersetzt
+      const old = list().filter(x => x.peer && (x.peer.id === q.from || x.peer.code === q.code)), c = partnerPatch({ ...b, feedUrl: '' }, null, old);
+      const x = { id: newId(), token: crypto.randomBytes(24).toString('hex'), level: 'type', showTitle: false, created: now(), days: [], ...c, peer: { id: q.from, code: q.code, token: q.token, state: 'active' } };
+      await hub.ask('link-accept', { to: q.from, data: { token: q.token, peerToken: x.token } });
+      for (const o of old) delete db.partners[o.id];
+      db.partners[x.id] = x; delete db.partnerRequests[q.from]; saveNow();
+      await partnerRefresh(x);
+      return send(res, 200, { partner: view(x) });
+    }
     if (p === '/api/partners' && m === 'POST') {
       const b = await readJson(req);
       if (list().length >= 50) fail(400, 'Mehr als 50 Partner sind nicht möglich.');
       const x = { id: newId(), token: crypto.randomBytes(24).toString('hex'), level: 'type', feedUrl: '', showTitle: false, created: now(), days: [], ...partnerPatch(b, null) };
+      const code = FIRM_ID ? String(b.peerCode || '').trim().toLowerCase().slice(0, 60) : '';
+      if (code) {
+        if (list().some(o => o.peer?.code === code && o.peer.state !== 'ended')) fail(409, 'Mit dieser Firma gibt es schon eine Verknüpfung oder offene Anfrage.');
+        Object.assign(x, { feedUrl: '', showTitle: false, peer: { id: '', code, token: '', state: 'sent' } });
+        await hub.ask('link-request', { to: code, data: { token: x.token } });
+      }
       db.partners[x.id] = x; saveNow();
       if (x.feedUrl) await partnerRefresh(x);
       return send(res, 200, { partner: view(x) });
@@ -646,16 +664,23 @@ async function handle(req, res) {
     const pr = p.match(/^\/api\/partners\/([\w-]{1,80})(\/refresh|\/new-link)?$/), x = pr && Object.hasOwn(db.partners, pr[1]) ? db.partners[pr[1]] : null;
     if (!x) fail(404, 'Partner nicht gefunden');
     if (!pr[2] && m === 'PATCH') {
-      const c = partnerPatch(await readJson(req), x), refetch = ('feedUrl' in c && c.feedUrl !== x.feedUrl) || ('showTitle' in c && c.showTitle !== x.showTitle);
+      const c = partnerPatch(await readJson(req), x);
+      if (x.peer) { delete c.feedUrl; delete c.showTitle; }
+      const refetch = ('feedUrl' in c && c.feedUrl !== x.feedUrl) || ('showTitle' in c && c.showTitle !== x.showTitle);
       Object.assign(x, c);
       if (refetch) { x.days = []; x.error = ''; x.fetched = null; }
       saveNow();
       if (refetch && x.feedUrl) await partnerRefresh(x);
       return send(res, 200, { partner: view(x) });
     }
-    if (!pr[2] && m === 'DELETE') { delete db.partners[x.id]; saveNow(); return send(res, 200, {}); }
-    if (pr[2] === '/refresh' && m === 'POST') { if (x.feedUrl) await partnerRefresh(x); return send(res, 200, { partner: view(x) }); }
-    if (pr[2] === '/new-link' && m === 'POST') { x.token = crypto.randomBytes(24).toString('hex'); x.seen = null; saveNow(); return send(res, 200, { partner: view(x) }); }
+    if (!pr[2] && m === 'DELETE') {
+      delete db.partners[x.id]; saveNow();
+      if (x.peer?.state === 'active') hub.ask('link-end', { to: x.peer.id, data: { token: x.peer.token } }).catch(() => {});
+      if (x.peer?.state === 'sent') hub.ask('link-cancel', { to: x.peer.code, data: { token: x.token } }).catch(() => {});
+      return send(res, 200, {});
+    }
+    if (pr[2] === '/refresh' && m === 'POST') { if (hasFeed(x)) await partnerRefresh(x); return send(res, 200, { partner: view(x) }); }
+    if (pr[2] === '/new-link' && m === 'POST' && !x.peer) { x.token = crypto.randomBytes(24).toString('hex'); x.seen = null; saveNow(); return send(res, 200, { partner: view(x) }); }
   }
 
   /* Angebote und Firmendaten: nur Admins */
@@ -1041,12 +1066,20 @@ const pick = (o, keys) => Object.fromEntries(keys.filter(k => o && k in o).map(k
 const imageType = b => b.length > 8 && b.readUInt32BE(0) === 0x89504e47 ? 'image/png' : b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg' : null;
 const brand = () => ({ firms: firmList().map(f => ({ id: f.id, name: f.company.name || '', short: f.company.short || '', color: f.company.color || '', logo: f.logo ? f.logo.v : null })) });
 /* ---------- Partnerfirmen ---------- */
-function partnerPatch(b, old) {
+const hasFeed = x => !!x.feedUrl || x.peer?.state === 'active';
+// Was ein Partner von uns sieht: Tag, ganzer oder halber Tag und je nach Freigabe die Art der Arbeit
+function partnerFeed(pt) {
+  if (!pt || pt.level === 'off') fail(404, 'Dieser Link gilt nicht mehr');
+  if (!pt.seen || now() - pt.seen > 3600e3) { pt.seen = now(); save(); }
+  const today = viennaDay(), days = partner.shareDays(Object.values(db.events).filter(e => !pt.firm || firmOf(e).id === pt.firm), pt.level, TYPE_LABEL, partner.addDays(today, -31), partner.addDays(today, 400));
+  return partner.toIcs(days, (pt.firm ? [firmOf(pt)] : firmList()).map(f => f.company.name).filter(Boolean).join(' / '), pt.id);
+}
+function partnerPatch(b, old, replaced = []) {
   const out = {};
   if (!old || 'name' in b) {
     out.name = String(b.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!out.name) fail(400, 'Bitte den Namen der Partnerfirma eintragen.');
-    if (Object.values(db.partners).some(x => x !== old && nameKey(x.name) === nameKey(out.name))) fail(409, 'Diesen Partner gibt es schon.');
+    if (Object.values(db.partners).some(x => x !== old && !replaced.includes(x) && nameKey(x.name) === nameKey(out.name))) fail(409, 'Diesen Partner gibt es schon.');
   }
   if (!old || 'color' in b) { out.color = String(b.color ?? '').toLowerCase(); if (!/^#[0-9a-f]{6}$/.test(out.color)) fail(400, 'Bitte eine Farbe wählen.'); }
   if ('level' in b) { if (!['type', 'busy', 'off'].includes(b.level)) fail(400, 'Freigabe ungültig'); out.level = b.level; }
@@ -1061,17 +1094,74 @@ function partnerPatch(b, old) {
 }
 // Kalender eines Partners holen; bei Fehlern bleiben die zuletzt geladenen Tage stehen
 async function partnerRefresh(x) {
-  const url = x.feedUrl, title = x.showTitle, today = viennaDay();
+  const url = x.feedUrl, title = x.showTitle, peerState = x.peer?.state, today = viennaDay();
   let days = null, error = '';
-  try { days = partner.parseIcs(await partner.fetchIcs(url), partner.addDays(today, -31), partner.addDays(today, 400), title).slice(0, 5000); }
-  catch (err) { error = err.message; }
-  if (db.partners[x.id] !== x || x.feedUrl !== url || x.showTitle !== title) return; // inzwischen geändert oder gelöscht
+  try { days = partner.parseIcs(x.peer ? await hub.ask('feed', { to: x.peer.id, data: { token: x.peer.token } }) : await partner.fetchIcs(url), partner.addDays(today, -31), partner.addDays(today, 400), title).slice(0, 5000); }
+  catch (err) { error = x.peer && err.status === 404 ? 'Der Partner zeigt euch gerade nichts.' : err.message; }
+  if (db.partners[x.id] !== x || x.peer?.state !== peerState || x.feedUrl !== url || x.showTitle !== title) return; // inzwischen geändert oder gelöscht
   if (days) { x.days = days; x.fetched = now(); }
   x.error = error; save();
 }
-async function partnerRefreshAll() { for (const x of Object.values(db.partners)) if (x.feedUrl) await partnerRefresh(x); }
+async function partnerRefreshAll() { for (const x of Object.values(db.partners)) if (hasFeed(x)) await partnerRefresh(x); }
 setTimeout(() => partnerRefreshAll().catch(() => {}), 10e3).unref();
 setInterval(() => partnerRefreshAll().catch(() => {}), 15 * 60e3).unref();
+
+/* ---------- Verbindung zum Hub (nur bei mehreren Firmen auf einer Adresse) ---------- */
+// Fragen an den Hub laufen über den Kanal des Prozesses. Bei Verknüpfungen trägt der Hub den Absender (from, name, code) selbst ein.
+const hub = {
+  waiting: new Map(), seq: 0,
+  ask(op, data) {
+    return new Promise((ok, no) => {
+      if (!FIRM_ID || !process.connected) return no(Object.assign(new Error('Hier nicht möglich'), { status: 400 }));
+      const n = ++hub.seq, end = fn => v => { clearTimeout(t); hub.waiting.delete(n); fn(v); }, w = { ok: end(ok), no: end(no) };
+      const t = setTimeout(() => w.no(Object.assign(new Error('Der Partner antwortet nicht.'), { status: 504 })), 20e3);
+      hub.waiting.set(n, w); process.send({ ask: n, op, data });
+    });
+  },
+  answer: {
+    info: () => ({ users: db.users.length }),
+    'check-admin': ({ name, password }) => { const u = db.users.find(x => nameKey(x.name) === nameKey(name)); return { ok: !!u && u.active && u.role === 'admin' && typeof password === 'string' && checkPw(u, password) }; },
+    invite: ({ code }) => { if (!db.users.length) setupCode = code; return {}; },
+    rescue: ({ code }) => { db.rescue = { code, expires: now() + 7 * 864e5 }; saveNow(); return {}; },
+    'link-request': ({ from, name, code, token }) => {
+      if (!Object.hasOwn(db.partnerRequests, from) && Object.keys(db.partnerRequests).length >= 50) return {};
+      const first = !Object.hasOwn(db.partnerRequests, from);
+      db.partnerRequests[from] = { from, name, code, token, created: now() }; saveNow();
+      if (first) for (const u of db.users) if (u.role === 'admin' && u.active) pushToUser(u.id, { title: 'Partner-Anfrage', body: `${name} möchte sich mit euch verknüpfen.`, tag: 'partner', url: './' });
+      return {};
+    },
+    'link-cancel': ({ from, token }) => { if (db.partnerRequests[from]?.token === token) { delete db.partnerRequests[from]; saveNow(); } return {}; },
+    'link-accept': ({ from, code, token, peerToken }) => {
+      const x = Object.values(db.partners).find(x => x.token === token && x.peer?.state === 'sent'); if (!x) fail(409, 'Die Anfrage wurde inzwischen zurückgezogen.');
+      x.peer = { id: from, code, token: peerToken, state: 'active' }; delete db.partnerRequests[from]; saveNow();
+      setTimeout(() => partnerRefresh(x).catch(() => {}), 500).unref();
+      return {};
+    },
+    'link-end': ({ from, token }) => {
+      const x = Object.values(db.partners).find(x => x.token === token && x.peer && (x.peer.id === from || x.peer.state === 'sent'));
+      if (x) { x.peer = { id: '', code: x.peer.code, token: '', state: 'ended' }; x.days = []; x.error = ''; saveNow(); }
+      return {};
+    },
+    'firm-gone': ({ from }) => {
+      delete db.partnerRequests[from];
+      for (const x of Object.values(db.partners)) if (x.peer?.id === from) { x.peer = { id: '', code: x.peer.code, token: '', state: 'ended' }; x.days = []; x.error = ''; }
+      save(); return {};
+    },
+    feed: ({ from, token }) => partnerFeed(Object.values(db.partners).find(x => x.token === token && x.peer?.state === 'active' && x.peer.id === from)),
+  },
+};
+if (FIRM_ID && process.send) {
+  process.on('message', async msg => {
+    if (msg.answer) { const w = hub.waiting.get(msg.answer); if (w) msg.error ? w.no(Object.assign(new Error(msg.error), { status: msg.status || 500 })) : w.ok(msg.data); return; }
+    if (!msg.ask || !Object.hasOwn(hub.answer, msg.op)) return;
+    try { process.send({ answer: msg.ask, data: await hub.answer[msg.op](msg.data) }); }
+    catch (err) { if (!err.status) console.error(err); process.send({ answer: msg.ask, error: err.status ? err.message : 'Serverfehler', status: err.status || 500 }); }
+  });
+}
+// Beim Beenden noch nicht geschriebene Änderungen sichern
+function shutdown() { try { if (saveTimer) { clearTimeout(saveTimer); writeDb(); } process.exit(0); } catch (err) { console.error('Speichern fehlgeschlagen:', err.message); process.exit(1); } }
+process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown); process.on('disconnect', shutdown);
+
 /* ---------- Kundenkartei ---------- */
 // Füllt sich aus den Terminen: gleicher Name und keine widersprüchliche Telefonnummer = gleicher Kunde
 const normName = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -1570,4 +1660,4 @@ http.createServer((req, res) => {
     if (!err.status) console.error(err);
     send(res, err.status || 500, { error: err.status ? err.message : 'Serverfehler' });
   });
-}).listen(PORT, () => console.log(`Gewerkplan-Server läuft auf Port ${PORT}`));
+}).listen(process.env.LISTEN || PORT, () => { if (process.send) process.send({ ready: true }); else console.log(`Gewerkplan-Server läuft auf Port ${PORT}`); });

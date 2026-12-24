@@ -35,7 +35,7 @@ ssh $HostAlias "bash $Remote/deploy/caddy-add.sh $Domain $Instance"; Check 'Cadd
 
 Step 'Schritt 5: Prüfen'
 ssh $HostAlias "cd $Remote && docker compose logs --tail 20"
-Write-Host "`nFalls noch kein Benutzer existiert, steht der Einrichtungscode oben im Protokoll."
+Write-Host "`nFirmen verwalten: https://$Domain/betreiber.html (bei einem leeren Server steht der Code dafür oben im Protokoll)"
 Write-Host "HTTPS-Test (klappt erst, wenn der DNS-Eintrag für $Domain gesetzt ist):"
 curl.exe -sI "https://$Domain" | Select-Object -First 5
 Write-Host "`nFertig: https://$Domain" -ForegroundColor Green
